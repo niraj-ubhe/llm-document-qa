@@ -1,0 +1,100 @@
+{
+  "version": 2,
+  "name": "Northstar Labs sample employee handbook",
+  "description": "A small, static evaluation fixture. It is separate from production documents and uses synthetic vectors.",
+  "evaluation_k": 2,
+  "chunks": [
+    {
+      "id": "handbook-0",
+      "text": "Employees may work from home on Tuesdays and Fridays. Employees need manager approval for additional remote days. Standard working hours are 9:30 AM to 5:30 PM, Monday through Friday. Full-time employees receive 18 days of paid annual leave per calendar year.",
+      "fixed_vector": [1.0, 0.0, 0.0]
+    },
+    {
+      "id": "handbook-1",
+      "text": "The engineering team has a weekly planning meeting every Monday at 10:00 AM. Employees may request equipment such as a laptop stand, keyboard, or headset from the IT support team.",
+      "fixed_vector": [0.0, 1.0, 0.0]
+    },
+    {
+      "id": "handbook-2",
+      "text": "Meeting notes are stored in the team's shared workspace. Employees should include a short description of any IT support problem.",
+      "fixed_vector": [0.0, 0.0, 1.0]
+    }
+  ],
+  "cases": [
+    {
+      "id": "remote-work-days",
+      "question": "Which days can employees work from home?",
+      "answerable": true,
+      "expected_answer": "Tuesdays and Fridays.",
+      "relevant_chunk_ids": ["handbook-0"],
+      "supporting_chunk_ids": ["handbook-0"],
+      "answer_facts": [
+        {"id": "remote_tuesday", "accepted_forms": ["tuesday", "tuesdays", "tue"]},
+        {"id": "remote_friday", "accepted_forms": ["friday", "fridays", "fri"]}
+      ],
+      "fixed_query_vector": [0.99, 0.10, 0.0]
+    },
+    {
+      "id": "annual-leave",
+      "question": "How many annual leave days do full-time employees receive?",
+      "answerable": true,
+      "expected_answer": "18 days per calendar year.",
+      "relevant_chunk_ids": ["handbook-0"],
+      "supporting_chunk_ids": ["handbook-0"],
+      "answer_facts": [
+        {"id": "leave_days", "accepted_forms": ["18 days", "eighteen days"]},
+        {"id": "leave_period", "accepted_forms": ["per calendar year", "each calendar year", "every calendar year", "annually"]}
+      ],
+      "fixed_query_vector": [0.99, 0.08, 0.0]
+    },
+    {
+      "id": "office-hours",
+      "question": "What are standard office hours?",
+      "answerable": true,
+      "expected_answer": "9:30 AM to 5:30 PM, Monday through Friday.",
+      "relevant_chunk_ids": ["handbook-0"],
+      "supporting_chunk_ids": ["handbook-0"],
+      "answer_facts": [
+        {"id": "office_start", "accepted_forms": ["9:30 AM", "09:30 AM", "9:30 a.m."]},
+        {"id": "office_end", "accepted_forms": ["5:30 PM", "17:30", "5:30 p.m."]},
+        {"id": "office_weekdays", "accepted_forms": ["Monday through Friday", "Monday to Friday", "weekdays", "Monday-Friday"]}
+      ],
+      "fixed_query_vector": [0.98, 0.12, 0.0]
+    },
+    {
+      "id": "engineering-planning",
+      "question": "When is the engineering planning meeting?",
+      "answerable": true,
+      "expected_answer": "Monday at 10:00 AM.",
+      "relevant_chunk_ids": ["handbook-1"],
+      "supporting_chunk_ids": ["handbook-1"],
+      "answer_facts": [
+        {"id": "planning_day", "accepted_forms": ["Monday", "Mondays", "Mon"]},
+        {"id": "planning_time", "accepted_forms": ["10:00 AM", "10 AM", "10:00 a.m."]}
+      ],
+      "fixed_query_vector": [0.08, 0.99, 0.0]
+    },
+    {
+      "id": "equipment-support",
+      "question": "Who handles equipment support?",
+      "answerable": true,
+      "expected_answer": "The IT support team.",
+      "relevant_chunk_ids": ["handbook-1"],
+      "supporting_chunk_ids": ["handbook-1"],
+      "answer_facts": [
+        {"id": "equipment_support_team", "accepted_forms": ["IT support team", "IT support", "information technology support"]}
+      ],
+      "fixed_query_vector": [0.12, 0.98, 0.0]
+    },
+    {
+      "id": "health-insurance-absent",
+      "question": "Does the company provide health insurance?",
+      "answerable": false,
+      "expected_answer": "Not specified in the document.",
+      "relevant_chunk_ids": [],
+      "supporting_chunk_ids": [],
+      "answer_facts": [],
+      "fixed_query_vector": [0.0, 0.0, 1.0]
+    }
+  ]
+}

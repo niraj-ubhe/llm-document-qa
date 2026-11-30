@@ -1,0 +1,240 @@
+from app.models import Document, DocumentChunk
+import app.main as main_module
+from app.services import generation
+from app.services.source_attribution import select_supporting_chunks
+
+
+def chunk(chunk_id: int, text: str) -> DocumentChunk:
+    return DocumentChunk(
+        id=chunk_id,
+        document_id=1,
+        chunk_index=chunk_id - 1,
+        text=text,
+        embedding=[1.0],
+    )
+
+
+def test_source_selection_keeps_relevant_chunks_and_drops_irrelevant_ones():
+    relevant = chunk(1, "Employees may work from home on Tuesdays and Fridays.")
+    irrelevant = chunk(2, "The IT helpdesk operates every weekday.")
+
+    sources = select_supporting_chunks(
+        "Employees can work remotely on Tuesdays and Fridays.",
+        [relevant, irrelevant],
+    )
+
+    assert sources == [relevant]
+
+
+def test_source_selection_supports_multiple_claim_sentences_and_deduplicates():
+    remote = chunk(1, "Remote work is allowed on Tuesdays and Fridays.")
+    leave = chunk(2, "Full-time employees receive 18 days of paid leave per calendar year.")
+    irrelevant = chunk(3, "The engineering meeting is every Monday at 10:00 AM.")
+
+    sources = select_supporting_chunks(
+        "Remote work is allowed Tuesdays and Fridays. Full-time staff receive 18 days per calendar year.",
+        [remote, remote, leave, irrelevant],
+    )
+
+    assert sources == [remote, leave]
+    assert len({source.id for source in sources}) == 2
+
+
+def test_wrong_numeric_or_weekday_claim_has_no_supporting_source():
+    passage = chunk(1, "Full-time employees receive 18 days per calendar year.")
+
+    assert select_supporting_chunks("They receive 20 days per year.", [passage]) == []
+    assert select_supporting_chunks("They receive leave on Wednesday.", [passage]) == []
+
+
+def test_source_selection_handles_empty_and_missing_information_answers():
+    passage = chunk(1, "The engineering planning meeting is Monday at 10:00 AM.")
+
+    assert select_supporting_chunks("Monday at 10:00 AM.", []) == []
+    assert select_supporting_chunks(
+        "The document does not specify health insurance.", [passage]
+    ) == []
+
+
+def test_low_scoring_relevant_chunk_is_still_sent_and_cited(api_client, monkeypatch):
+    client, sessions, _engine = api_client
+    with sessions() as session:
+        document = Document(
+            filename="northstar-handbook.pdf",
+            content_type="application/pdf",
+            status="extracted",
+        )
+        session.add(document)
+        session.flush()
+        source_chunk = DocumentChunk(
+            document_id=document.id,
+            chunk_index=0,
+            text="Employees may work from home on Tuesdays and Fridays.",
+            embedding=[1.0],
+            document=document,
+        )
+        session.add(source_chunk)
+        session.commit()
+        chunk_id = source_chunk.id
+        document_id = document.id
+
+    monkeypatch.setattr(
+        main_module,
+        "_retrieve_results",
+        lambda *_args: [(source_chunk, 0.1, 0.001)],
+    )
+    sent_context = {}
+
+    def fake_chat(_path, payload, **_kwargs):
+        sent_context["payload"] = payload
+        return {"choices": [{"message": {"content": "Tuesdays and Fridays."}}]}
+
+    monkeypatch.setattr(generation, "post_openrouter", fake_chat)
+    response = client.post("/ask", json={"query": "Which days are remote?", "top_k": 3})
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["answer"] == "Tuesdays and Fridays."
+    assert [source["chunk_id"] for source in result["sources"]] == [chunk_id]
+    assert result["sources"][0]["document_id"] == document_id
+    user_prompt = sent_context["payload"]["messages"][1]["content"]
+    assert source_chunk.text in user_prompt
+
+
+def test_ask_deduplicates_context_and_source_references(api_client, monkeypatch):
+    client, sessions, _engine = api_client
+    with sessions() as session:
+        document = Document(
+            filename="northstar-handbook.pdf",
+            content_type="application/pdf",
+            status="extracted",
+        )
+        session.add(document)
+        session.flush()
+        source_chunk = DocumentChunk(
+            document_id=document.id,
+            chunk_index=0,
+            text="Employees may work from home on Tuesdays and Fridays.",
+            embedding=[1.0],
+            document=document,
+        )
+        session.add(source_chunk)
+        session.commit()
+        chunk_id = source_chunk.id
+
+    monkeypatch.setattr(
+        main_module,
+        "_retrieve_results",
+        lambda *_args: [
+            (source_chunk, 0.8, 0.9),
+            (source_chunk, 0.7, 0.8),
+        ],
+    )
+    captured = {}
+
+    def fake_chat(_path, payload, **_kwargs):
+        captured["payload"] = payload
+        return {"choices": [{"message": {"content": "Tuesdays and Fridays."}}]}
+
+    monkeypatch.setattr(generation, "post_openrouter", fake_chat)
+    response = client.post("/ask", json={"query": "Which days are remote?", "top_k": 3})
+
+    assert response.status_code == 200
+    assert len(response.json()["sources"]) == 1
+    assert response.json()["sources"][0]["chunk_id"] == chunk_id
+    user_prompt = captured["payload"]["messages"][1]["content"]
+    assert user_prompt.count(source_chunk.text) == 1
+
+
+def test_ask_respects_configured_generation_context_limit(api_client, monkeypatch):
+    client, sessions, _engine = api_client
+    with sessions() as session:
+        document = Document(
+            filename="northstar-handbook.pdf",
+            content_type="application/pdf",
+            status="extracted",
+        )
+        session.add(document)
+        session.flush()
+        chunks = [
+            DocumentChunk(
+                document_id=document.id,
+                chunk_index=index,
+                text=text,
+                embedding=[1.0],
+                document=document,
+            )
+            for index, text in enumerate(
+                [
+                    "Employees may work from home on Tuesdays and Fridays.",
+                    "The engineering planning meeting is Monday at 10:00 AM.",
+                    "IT support handles equipment requests.",
+                ]
+            )
+        ]
+        session.add_all(chunks)
+        session.commit()
+
+    monkeypatch.setattr(main_module, "GENERATION_CONTEXT_CHUNK_LIMIT", 1)
+    monkeypatch.setattr(
+        main_module,
+        "_retrieve_results",
+        lambda *_args: [(item, 0.9 - index * 0.1, 0.01) for index, item in enumerate(chunks)],
+    )
+    captured = {}
+
+    def fake_chat(_path, payload, **_kwargs):
+        captured["payload"] = payload
+        return {"choices": [{"message": {"content": "Tuesdays and Fridays."}}]}
+
+    monkeypatch.setattr(generation, "post_openrouter", fake_chat)
+    response = client.post("/ask", json={"query": "Which days are remote?", "top_k": 3})
+
+    assert response.status_code == 200
+    user_prompt = captured["payload"]["messages"][1]["content"]
+    assert user_prompt.count("<passage number=") == 1
+    assert chunks[0].text in user_prompt
+    assert chunks[1].text not in user_prompt
+    assert len(response.json()["sources"]) == 1
+
+
+def test_unmatched_generated_claim_is_replaced_with_not_found_answer(
+    api_client, monkeypatch
+):
+    client, sessions, _engine = api_client
+    with sessions() as session:
+        document = Document(
+            filename="northstar-handbook.pdf",
+            content_type="application/pdf",
+            status="extracted",
+        )
+        session.add(document)
+        session.flush()
+        source_chunk = DocumentChunk(
+            document_id=document.id,
+            chunk_index=0,
+            text="Full-time employees receive 18 days of annual leave.",
+            embedding=[1.0],
+            document=document,
+        )
+        session.add(source_chunk)
+        session.commit()
+
+    monkeypatch.setattr(
+        main_module,
+        "_retrieve_results",
+        lambda *_args: [(source_chunk, 0.9, 0.8)],
+    )
+    monkeypatch.setattr(
+        generation,
+        "post_openrouter",
+        lambda *_args, **_kwargs: {
+            "choices": [{"message": {"content": "Employees receive 25 days of leave."}}]
+        },
+    )
+
+    response = client.post("/ask", json={"query": "How many days?", "top_k": 1})
+
+    assert response.status_code == 200
+    assert response.json()["answer"] == generation.NOT_FOUND_ANSWER
+    assert response.json()["sources"] == []

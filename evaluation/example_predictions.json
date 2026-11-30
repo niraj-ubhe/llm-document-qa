@@ -1,0 +1,35 @@
+{
+  "provenance": "hand-authored metric demonstration; not output from an LLM or live RAG run",
+  "cases": [
+    {
+      "id": "remote-work-days",
+      "answer": "Tuesdays and Fridays.",
+      "source_chunk_ids": ["handbook-0", "handbook-1", "handbook-0"]
+    },
+    {
+      "id": "annual-leave",
+      "answer": "Full-time employees receive 18 days per calendar year.",
+      "source_chunk_ids": []
+    },
+    {
+      "id": "office-hours",
+      "answer": "The office is open 9:30 AM to 5:30 PM, Monday through Friday.",
+      "source_chunk_ids": ["handbook-0"]
+    },
+    {
+      "id": "engineering-planning",
+      "answer": "The planning meeting is Monday at 10:00 AM.",
+      "source_chunk_ids": ["handbook-1"]
+    },
+    {
+      "id": "equipment-support",
+      "answer": "I could not find that information in the uploaded documents.",
+      "source_chunk_ids": []
+    },
+    {
+      "id": "health-insurance-absent",
+      "answer": "The company provides health insurance.",
+      "source_chunk_ids": ["handbook-2"]
+    }
+  ]
+}

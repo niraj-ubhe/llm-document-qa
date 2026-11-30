@@ -22,3 +22,20 @@ env/
 .idea/
 *.swp
 *.swo
+
+# Build and coverage output
+build/
+dist/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Local logs and databases
+*.log
+*.db
+*.sqlite
+*.sqlite3
+
+# OS metadata
+.DS_Store
+Thumbs.db
