@@ -86,6 +86,8 @@ Similarity and reranker scores are ranking signals, not probabilities. Source ma
 - Docker Desktop with its Linux container engine running
 - An OpenRouter API key for live upload, search, ask, or stage tests
 
+An OpenRouter API key is required for live model-backed features. Automated tests and offline evaluation do not require one.
+
 From the project directory, create and activate the virtual environment, then install runtime and development requirements:
 
 ~~~powershell
