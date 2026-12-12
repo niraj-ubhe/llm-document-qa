@@ -1,5 +1,10 @@
 import os
 
+APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
+API_KEY = os.getenv("API_KEY")
+if APP_ENV not in {"development", "test", "production"}:
+    raise RuntimeError("APP_ENV must be development, test, or production.")
+
 
 def _read_integer_setting(name: str, default: int) -> int:
     value = os.getenv(name, str(default))

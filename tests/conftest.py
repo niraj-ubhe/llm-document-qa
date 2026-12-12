@@ -1,4 +1,8 @@
 from collections.abc import Generator
+import os
+
+# TestClient requests exercise the explicitly permitted test mode.
+os.environ.setdefault("APP_ENV", "test")
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.main import app, get_db
+from app.main import app, get_db, _rate_windows
 from app.models import DocumentChunk  # Ensure chunk tables are registered in metadata.
 
 
@@ -35,9 +39,11 @@ def api_client(monkeypatch: pytest.MonkeyPatch) -> Generator:
             yield session
 
     app.dependency_overrides[get_db] = override_get_db
+    _rate_windows.clear()
     try:
         with TestClient(app) as client:
             yield client, test_sessions, test_engine
     finally:
         app.dependency_overrides.clear()
+        _rate_windows.clear()
         test_engine.dispose()

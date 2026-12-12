@@ -1,7 +1,13 @@
 from contextlib import asynccontextmanager
+from collections import defaultdict, deque
+from secrets import compare_digest
+from threading import Lock
+from time import monotonic
 from tempfile import SpooledTemporaryFile
 
-from fastapi import Depends, FastAPI, File, HTTPException, Path, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Path, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from pypdf import PdfReader
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -9,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.database import Base, SessionLocal, engine
 from app.config import (
+    API_KEY,
+    APP_ENV,
     CHUNK_OVERLAP,
     CHUNK_SIZE,
     GENERATION_CONTEXT_CHUNK_LIMIT,
@@ -44,11 +52,73 @@ MEMORY_SPOOL_SIZE = 1024 * 1024
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if APP_ENV == "production" and not API_KEY:
+        raise RuntimeError("API_KEY is required when APP_ENV=production.")
+    if APP_ENV == "production" and engine.dialect.name == "sqlite":
+        raise RuntimeError("Production requires PostgreSQL; SQLite is not supported.")
     Base.metadata.create_all(bind=engine)
     yield
 
 
 app = FastAPI(lifespan=lifespan)
+
+_rate_windows: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+_rate_lock = Lock()
+_RATE_RULES = {"/documents/upload": (5, 60), "/search": (10, 60), "/ask": (10, 60)}
+_PUBLIC_PATHS = {"/", "/health", "/ready", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+
+
+@app.middleware("http")
+async def deployment_guards(request: Request, call_next):
+    path = request.url.path
+    # Development and automated tests are explicit non-production modes.
+    if APP_ENV not in {"development", "test"} and path not in _PUBLIC_PATHS:
+        supplied = request.headers.get("X-API-Key", "")
+        if not API_KEY or not supplied or not compare_digest(supplied, API_KEY):
+            return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key."}, headers={"WWW-Authenticate": "ApiKey"})
+
+    if path == "/documents/upload" and request.method == "POST":
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > MAX_UPLOAD_SIZE + 1024 * 1024:
+                    return JSONResponse(status_code=413, content={"detail": "PDF must be 10 MB or smaller."})
+            except ValueError:
+                return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+
+    rule = _RATE_RULES.get(path)
+    if rule and request.method == "POST":
+        limit, period = rule
+        client_ip = request.client.host if request.client else "unknown"
+        now = monotonic()
+        with _rate_lock:
+            bucket = _rate_windows[(path, client_ip)]
+            while bucket and now - bucket[0] >= period:
+                bucket.popleft()
+            if len(bucket) >= limit:
+                return JSONResponse(status_code=429, content={"detail": "Request rate limit exceeded. Please try again later."})
+            bucket.append(now)
+    return await call_next(request)
+
+
+def _openapi_with_api_key():
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+    schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
+    schema.setdefault("components", {}).setdefault("securitySchemes", {})["ApiKeyAuth"] = {
+        "type": "apiKey", "in": "header", "name": "X-API-Key"
+    }
+    for path, operations in schema.get("paths", {}).items():
+        if path not in _PUBLIC_PATHS:
+            for operation in operations.values():
+                if isinstance(operation, dict):
+                    operation["security"] = [{"ApiKeyAuth": []}]
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _openapi_with_api_key
 
 
 def get_db():
@@ -64,6 +134,16 @@ def read_root():
 @app.get("/health")
 def read_health():
     return {"status": "ok"}
+
+
+@app.get("/ready")
+def read_ready():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Database is unavailable.") from None
+    return {"status": "ready"}
 
 
 @app.post("/documents", response_model=DocumentResponse, status_code=201)
