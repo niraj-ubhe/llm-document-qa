@@ -74,6 +74,37 @@ Set `APP_ENV=production`, `API_KEY`, `DATABASE_URL`, and `OPENROUTER_API_KEY` in
 - Source attribution is heuristic, not proof that an answer is correct.
 - Offline evaluation uses fixed synthetic vectors and examples. It checks evaluation logic, not live model performance.
 
+## Streamlit demo frontend
+
+The separate `streamlit_app/` frontend lets visitors upload PDFs, search passages, and ask questions through the deployed FastAPI API. It sends protected requests from the Streamlit server, so visitors do not enter or receive the backend API key. The demo uses the backend's shared document library; do not upload private or confidential files.
+
+### Run locally
+
+From the repository root, install the frontend dependencies and start Streamlit:
+
+```powershell
+python -m pip install -r streamlit_app/requirements.txt
+python -m streamlit run streamlit_app/app.py
+```
+
+The deployed Render backend URL (`https://llm-document-qa.onrender.com`) is the default when `BACKEND_API_URL` is not set. For local secrets, copy `.streamlit/secrets.example.toml` to `.streamlit/secrets.toml` and set the private key there; `.gitignore` excludes the real secrets file. Configuration is read in this order: Streamlit secrets first, then environment variables. There is no default API key. If it is missing, the page shows a specific configuration notice and protected actions stay disabled, while the public health and readiness checks still run.
+
+### Deploy on Streamlit Community Cloud
+
+1. Push this repository to GitHub and create a Streamlit Community Cloud app from it.
+2. Select `streamlit_app/app.py` as the app's main file. The dependency file `streamlit_app/requirements.txt` is beside the entrypoint.
+3. In the deployed app's **Settings → Secrets**, add these TOML values, replacing the placeholder with the private key configured for the FastAPI backend on Render:
+
+   ```toml
+   BACKEND_API_URL = "https://llm-document-qa.onrender.com"
+   BACKEND_API_KEY = "YOUR_PRIVATE_API_KEY"
+   ```
+
+   Use the plain URL shown above, without Markdown link syntax. Never commit the real `.streamlit/secrets.toml` file; enter the values in the deployed app's Secrets settings.
+4. Save the secrets and deploy or reboot the Streamlit app. The frontend calls the existing Render service; it does not deploy or change the backend.
+
+The Streamlit host must be able to make outbound HTTPS requests to the Render backend, and Render must have its `API_KEY` configured. Because backend calls are server-to-server, browser CORS configuration is not required. `/health` and `/ready` are checked without authentication; uploads, search, and ask use the private key on server-side HTTP requests.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
