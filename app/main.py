@@ -3,12 +3,9 @@ from collections import defaultdict, deque
 from secrets import compare_digest
 from threading import Lock
 from time import monotonic
-from tempfile import SpooledTemporaryFile
-
 from fastapi import Depends, FastAPI, File, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from pypdf import PdfReader
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -41,14 +38,14 @@ from app.services.chunking import chunk_text
 from app.services.embeddings import embed_texts
 from app.services.generation import NOT_FOUND_ANSWER, generate_answer
 from app.services.openrouter import ProviderError
+from app.services.pdf_extraction import (
+    MAX_UPLOAD_SIZE,
+    PDFProcessingError,
+    extract_pdf_text,
+)
 from app.services.reranking import rerank_candidates
 from app.services.retrieval import rank_candidates
 from app.services.source_attribution import select_supporting_chunks
-
-MAX_UPLOAD_SIZE = 10 * 1024 * 1024
-UPLOAD_CHUNK_SIZE = 64 * 1024
-MEMORY_SPOOL_SIZE = 1024 * 1024
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -179,85 +176,20 @@ def list_documents(db: Session = Depends(get_db)):
 def upload_document(
     file: UploadFile = File(...), db: Session = Depends(get_db)
 ):
-    filename = file.filename
-    if (
-        not filename
-        or filename != filename.strip()
-        or "/" in filename
-        or "\\" in filename
-        or len(filename) > 255
-    ):
-        raise HTTPException(status_code=400, detail="Provide a valid PDF filename.")
+    try:
+        extraction = extract_pdf_text(
+            file.file,
+            filename=file.filename,
+            content_type=file.content_type,
+            max_size=MAX_UPLOAD_SIZE,
+        )
+    except PDFProcessingError as error:
+        raise HTTPException(
+            status_code=error.status_code, detail=error.detail
+        ) from error
 
-    if not filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=415, detail="Only PDF files are accepted.")
-
-    content_type = file.content_type.lower() if file.content_type else None
-    if content_type and content_type not in {
-        "application/pdf",
-        "application/octet-stream",
-    }:
-        raise HTTPException(status_code=415, detail="Only PDF files are accepted.")
-
-    with SpooledTemporaryFile(max_size=MEMORY_SPOOL_SIZE) as pdf_file:
-        file_size = 0
-        header = bytearray()
-
-        while chunk := file.file.read(UPLOAD_CHUNK_SIZE):
-            file_size += len(chunk)
-            if file_size > MAX_UPLOAD_SIZE:
-                raise HTTPException(
-                    status_code=413, detail="PDF must be 10 MB or smaller."
-                )
-
-            if len(header) < 1024:
-                header.extend(chunk[: 1024 - len(header)])
-            pdf_file.write(chunk)
-
-        if file_size == 0:
-            raise HTTPException(status_code=400, detail="The uploaded file is empty.")
-
-        if b"%PDF-" not in header:
-            raise HTTPException(status_code=415, detail="The uploaded file is not a PDF.")
-
-        pdf_file.seek(0)
-        try:
-            reader = PdfReader(pdf_file)
-            if reader.is_encrypted:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Encrypted PDFs are not supported.",
-                )
-            page_count = len(reader.pages)
-        except HTTPException:
-            raise
-        except Exception as error:
-            raise HTTPException(
-                status_code=400, detail="The PDF is invalid or cannot be read."
-            ) from error
-
-        page_texts = []
-        page_extraction_failed = False
-        for page_number in range(page_count):
-            try:
-                page_text = reader.pages[page_number].extract_text()
-            except Exception:
-                page_extraction_failed = True
-                continue
-
-            if page_text:
-                page_texts.append(page_text)
-
-        extracted_text = "\n\n".join(page_texts).strip()
-        if not extracted_text:
-            raise HTTPException(
-                status_code=422,
-                detail="The PDF contains no extractable text.",
-            )
-
-    extraction_status = "partial" if page_extraction_failed else "extracted"
     document_chunks = chunk_text(
-        extracted_text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP
+        extraction.text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP
     )
     if not document_chunks:
         raise HTTPException(status_code=422, detail="The PDF contains no chunkable text.")
@@ -273,10 +205,10 @@ def upload_document(
         ) from error
 
     document = Document(
-        filename=filename,
+        filename=extraction.filename,
         content_type="application/pdf",
-        status=extraction_status,
-        extracted_text=extracted_text,
+        status=extraction.status,
+        extracted_text=extraction.text,
     )
     db.add(document)
 
@@ -302,8 +234,8 @@ def upload_document(
     return DocumentUploadResponse(
         id=document.id,
         filename=document.filename,
-        page_count=page_count,
-        character_count=len(extracted_text),
+        page_count=extraction.page_count,
+        character_count=len(extraction.text),
         chunk_count=len(document_chunks),
         status=document.status,
     )
