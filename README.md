@@ -1,90 +1,135 @@
 # LLM Document Q&A
 
-- **Live Demo:** [Streamlit App](https://llm-document-app.streamlit.app/)
-- **API Backend:** [FastAPI](https://llm-document-qa.onrender.com)
-- **API Documentation:** [Swagger UI](https://llm-document-qa.onrender.com/docs)
+**Live Demo:** [Streamlit app](https://llm-document-app.streamlit.app/) ·
+[FastAPI backend](https://llm-document-qa.onrender.com) ·
+[API docs](https://llm-document-qa.onrender.com/docs)
 
-## Project Overview
+## Overview
 
-LLM Document Q&A is a FastAPI and Streamlit application for searching and asking questions about text-based PDFs. It retrieves relevant document passages and uses them to generate answers with source references.
-
-## Live Demo
-
-- [Try the Streamlit app](https://llm-document-app.streamlit.app/)
-- [Open the FastAPI backend](https://llm-document-qa.onrender.com)
-- [Explore the API documentation](https://llm-document-qa.onrender.com/docs)
+A FastAPI and Streamlit application for asking questions about text-based PDFs. It stores extracted document chunks and embeddings in PostgreSQL, retrieves and reranks relevant passages, then returns an LLM-generated answer with source references.
 
 ## Features
 
-- Upload text PDFs up to 10 MiB and extract their contents.
-- Split text into overlapping chunks and generate embeddings.
-- Search relevant passages with similarity scores and reranking.
-- Ask questions and receive answers with document and chunk references.
-- Manage documents, reprocess chunks, and backfill embeddings through the API.
-- Protect production endpoints with an API key; expose public health and readiness checks.
-
-## RAG Workflow
-
-```text
-PDF Upload → Text Extraction → Chunking → Embeddings → Similarity Search → Reranking → LLM Answer Generation
-```
-
-## Tech Stack
-
-- Python 3.11, FastAPI, Uvicorn, Pydantic, Streamlit, and Requests
-- PostgreSQL with SQLAlchemy and psycopg; pypdf for PDF text extraction
-- OpenRouter with NVIDIA Nemotron models:
-  - Embeddings: `nvidia/nemotron-3.5-embed-1b:free`
-  - Reranking: `nvidia/nemotron-3.5-rerank-8b:free`
-  - Generation: `nvidia/nemotron-3-ultra-550b-a55b:free`
+- PDF validation, text extraction, page-aware chunking, and embedding generation.
+- Semantic search using cosine similarity, followed by NVIDIA reranking.
+- Context-based answers generated through OpenRouter with source passages.
+- Reprocessing and embedding backfill endpoints.
+- Optional API-key protection in production; public `/health` and `/ready` checks.
+- Sample retrieval and answer evaluation scripts.
 
 ## Architecture
 
 ```text
-app/                 FastAPI routes, database models, configuration, and RAG services
-streamlit_app/       Streamlit UI, API client, and frontend tests
-tests/               Backend tests
-scripts/             Pipeline tools and offline evaluation
-docs/, evaluation/   Sample documents and evaluation data
+PDF → Extract text by physical page → Chunk → Embed → PostgreSQL
+Question → Embed → Cosine similarity search → NVIDIA rerank → OpenRouter answer + sources
+                                      FastAPI API ↕ Streamlit frontend
 ```
 
-PDF chunks and JSON-stored embeddings are saved in PostgreSQL. Search embeds a query, ranks stored vectors by cosine similarity in Python, and reranks candidates. The `/ask` route sends selected passages to the generation model and returns heuristic source references.
+PDF chunks and JSON-serialized embedding vectors are stored in PostgreSQL. Similarity ranking is computed in Python; the selected passages are sent to OpenRouter for reranking and answer generation.
+
+## Technology
+
+Python 3.11 · FastAPI · Pydantic · SQLAlchemy · PostgreSQL · Alembic · psycopg · pypdf · Streamlit · Pytest · OpenRouter
+
+- Embeddings: `nvidia/nemotron-3.5-embed-1b:free`
+- Reranking: `nvidia/nemotron-3.5-rerank-8b:free`
+- Generation: `nvidia/nemotron-3-ultra-550b-a55b:free`
+
+## Project Layout
+
+```text
+app/                 API, ORM models, configuration, and RAG services
+migrations/          Alembic environment and additive schema revisions
+streamlit_app/       UI, API client, and frontend tests
+tests/               Backend tests, including disposable migration tests
+scripts/              Evaluation and pipeline utilities
+docs/ evaluation/     Sample PDF and curated evaluation data
+```
 
 ## Local Setup
 
-From the repository root, create a Python 3.11 environment and install dependencies:
+Use Python 3.11 and Docker. Create a virtual environment and install dependencies:
 
-```shell
+```powershell
 python -m venv .venv
-# Activate the environment, then:
+\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements-dev.txt
 python -m pip install -r streamlit_app/requirements.txt
 ```
 
-Copy `.env.example` to `.env`, configure the database and OpenRouter values, then run the backend:
+Start a local PostgreSQL container (the named volume preserves its data):
 
-```shell
-python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```powershell
+docker run --name llm-documents-db -e POSTGRES_USER=llmuser -e POSTGRES_PASSWORD=change-this-password -e POSTGRES_DB=llm_documents -p 5433:5432 -v llm-documents-data:/var/lib/postgresql/data -d postgres:16
 ```
 
-In a second terminal, run the frontend:
+Copy `.env.example` to `.env`; set `DATABASE_URL` to the local database, and configure an OpenRouter key. For a fresh database, start the backend once so the current application creates its tables, stop it, run `alembic upgrade head`, then restart it. For an existing database, apply `alembic upgrade head` before starting the updated application. Startup uses SQLAlchemy `create_all()` to create missing tables; it does not automatically alter existing tables or run Alembic.
 
-```shell
+Run the backend (the explicit env-file option loads `.env`):
+
+```powershell
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --env-file .env
+```
+
+Run the Streamlit UI in a second terminal:
+
+```powershell
 python -m streamlit run streamlit_app/app.py
 ```
 
-## Environment Variables
+Run tests from the repository root:
 
-- Backend: `DATABASE_URL` and `OPENROUTER_API_KEY`. Set `APP_ENV=production` and `API_KEY` in production; send the key in the `X-API-Key` header. Development and test modes bypass API-key checks.
-- Streamlit: `BACKEND_API_KEY` is required to enable protected actions. `BACKEND_API_URL` defaults to the deployed Render backend. Values are read from Streamlit secrets first, then environment variables.
-- Model and tuning overrides include `OPENROUTER_EMBEDDING_MODEL`, `OPENROUTER_RERANK_MODEL`, `GENERATION_MODEL`, `CHUNK_SIZE`, and `CHUNK_OVERLAP`. Defaults are defined in `app/config.py`.
-- For local Streamlit secrets, copy `.streamlit/secrets.example.toml` to `.streamlit/secrets.toml`. In Community Cloud, enter `BACKEND_API_URL` and `BACKEND_API_KEY` under the app's **Settings → Secrets**. Never commit actual secrets.
+```powershell
+python -m pytest
+```
 
-## Limitations
+## Configuration
 
-- The demo uses a shared document library without per-user isolation; do not upload confidential documents.
-- PDF uploads are limited to 10 MiB. Scanned PDFs are unsupported; OCR is not implemented.
-- Questions and selected passages are sent to OpenRouter for model processing.
-- Cosine search runs in Python and is intended for a small collection. Source attribution is heuristic, not proof of answer correctness.
+Set these in the backend `.env` file:
+
+- `DATABASE_URL` — SQLAlchemy PostgreSQL URL; `.env.example` uses localhost port `5433`.
+- `OPENROUTER_API_KEY` — used for embedding, reranking, and generation requests.
+- `APP_ENV` — use `development` locally; production requires `API_KEY`.
+- Optional model, provider, timeout, chunk, and retrieval settings are listed in `.env.example` and defaulted in `app/config.py`.
+
+The Streamlit app reads `BACKEND_API_URL` and `BACKEND_API_KEY` from Streamlit secrets first, then environment variables. The URL defaults to the deployed backend; no API key is provided by default. For Streamlit Community Cloud, enter both values under **Settings → Secrets**. Do not commit `.env` or `.streamlit/secrets.toml`.
+
+## API
+
+`/health`, `/ready`, `/docs`, and `/openapi.json` are public. In production, other routes require `X-API-Key`; development and test modes bypass API-key checks.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `POST` | `/documents/upload` | Validate and upload a PDF; extract, chunk, embed, and store it |
+| `GET` | `/documents` | List document metadata |
+| `POST` | `/documents` | Create document metadata |
+| `POST` | `/documents/{id}/reprocess` | Rebuild chunks from stored extracted text |
+| `POST` | `/documents/{id}/embeddings` | Backfill missing embeddings |
+| `POST` | `/search` | Retrieve and rerank passages |
+| `POST` | `/ask` | Generate an answer and source references |
+| `GET` | `/documents/{id}/chunks`, `/chunks/{id}` | Read stored chunks |
+| `GET` | `/health`, `/ready` | Check API liveness and database readiness |
+
+Search and ask accept JSON such as `{"query":"What is the leave policy?","top_k":5}`. Protected deployments also require the `X-API-Key` request header. Uploads are sent as multipart form data with the `file` field.
+
+`/ask` sources include the retrieved document and chunk IDs, filename, source text, and physical PDF page when known. Page numbers are 1-based; legacy records retain `null`. Attribution selects passages using lexical evidence and does not prove that a passage entails every part of the answer.
+
+## Evaluation
+
+`evaluation/retrieval_dataset.json` contains nine curated questions for the supplied sample handbook; relevance labels and answer facts were reviewed against that PDF. The recorded live OpenRouter retrieval run evaluated eight questions with relevant chunks:
+
+- Before reranking: Recall@1 `0.8125`, Recall@3 `1.0`, Recall@5 `1.0`.
+- After reranking: Recall@1 `0.9375`, Recall@3 `1.0`, Recall@5 `1.0`.
+- Answer evaluation: 13/13 curated answer fact slots matched; mean lexical token F1 was `0.5299`. Two captured unanswerable responses passed the corrected local abstention check (2/2).
+
+These are sample-specific results, not a general accuracy guarantee. Relevance and answer diagnostics use curated labels and lexical/anchor heuristics; generated answers were not independently rated by multiple human reviewers. Live scripts require `--live` and make real provider requests; ordinary tests use no live provider calls.
+
+## Limitations and Security
+
+- No OCR: scanned PDFs without extractable text are rejected. Uploads are limited to 10 MiB.
+- Documents are in a shared library with no per-user ownership or access isolation; do not upload confidential material.
+- Rate limiting is in process and is not shared across workers or instances.
+- Embeddings, reranking, and generation depend on OpenRouter; selected document passages and questions leave the application for processing.
+- Retrieval computes cosine similarity in Python and is intended for a small collection.
 
 **License:** MIT — see [LICENSE](LICENSE).

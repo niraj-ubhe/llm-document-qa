@@ -228,6 +228,8 @@ def test_ask_returns_actual_sources_and_only_selected_context(api_client, monkey
                 "chunk_id": chunk_id,
                 "chunk_index": 0,
                 "filename": "sample_policy.pdf",
+                "page_number": None,
+                "text": "Remote work is allowed Tuesday and Friday.",
             }
         ],
         "model": main_module.GENERATION_MODEL,

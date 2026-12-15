@@ -71,6 +71,7 @@ def test_low_scoring_relevant_chunk_is_still_sent_and_cited(api_client, monkeypa
             chunk_index=0,
             text="Employees may work from home on Tuesdays and Fridays.",
             embedding=[1.0],
+            page_number=2,
             document=document,
         )
         session.add(source_chunk)
@@ -97,6 +98,9 @@ def test_low_scoring_relevant_chunk_is_still_sent_and_cited(api_client, monkeypa
     assert result["answer"] == "Tuesdays and Fridays."
     assert [source["chunk_id"] for source in result["sources"]] == [chunk_id]
     assert result["sources"][0]["document_id"] == document_id
+    assert result["sources"][0]["filename"] == "northstar-handbook.pdf"
+    assert result["sources"][0]["page_number"] == 2
+    assert result["sources"][0]["text"] == source_chunk.text
     user_prompt = sent_context["payload"]["messages"][1]["content"]
     assert source_chunk.text in user_prompt
 
@@ -142,8 +146,88 @@ def test_ask_deduplicates_context_and_source_references(api_client, monkeypatch)
     assert response.status_code == 200
     assert len(response.json()["sources"]) == 1
     assert response.json()["sources"][0]["chunk_id"] == chunk_id
+    assert response.json()["sources"][0]["page_number"] is None
+    assert response.json()["sources"][0]["text"] == source_chunk.text
     user_prompt = captured["payload"]["messages"][1]["content"]
     assert user_prompt.count(source_chunk.text) == 1
+
+
+def test_ask_returns_mixed_known_and_missing_page_citations(api_client, monkeypatch):
+    client, sessions, _engine = api_client
+    passage_texts = [
+        ("legacy.pdf", "Remote work is allowed Tuesday and Friday.", None),
+        (
+            "handbook.pdf",
+            "Full-time employees receive 18 days of annual leave.",
+            4,
+        ),
+    ]
+    with sessions() as session:
+        documents = [
+            Document(
+                filename=filename,
+                content_type="application/pdf",
+                status="extracted",
+            )
+            for filename, _text, _page in passage_texts
+        ]
+        session.add_all(documents)
+        session.flush()
+        chunks = [
+            DocumentChunk(
+                document_id=document.id,
+                chunk_index=0,
+                text=text,
+                embedding=[1.0],
+                page_number=page_number,
+                document=document,
+            )
+            for document, (_filename, text, page_number) in zip(
+                documents, passage_texts
+            )
+        ]
+        session.add_all(chunks)
+        session.commit()
+
+    monkeypatch.setattr(
+        main_module,
+        "_retrieve_results",
+        lambda *_args: [(chunks[0], 0.9, 0.9), (chunks[1], 0.8, 0.8)],
+    )
+    monkeypatch.setattr(
+        generation,
+        "post_openrouter",
+        lambda *_args, **_kwargs: {
+            "choices": [
+                {
+                    "message": {
+                        "content": (
+                            "Remote work is allowed Tuesday and Friday. "
+                            "Full-time employees receive 18 days of annual leave."
+                        )
+                    }
+                }
+            ]
+        },
+    )
+
+    response = client.post("/ask", json={"query": "Summarize the policies."})
+
+    assert response.status_code == 200
+    sources = response.json()["sources"]
+    assert [source["filename"] for source in sources] == [
+        "legacy.pdf",
+        "handbook.pdf",
+    ]
+    assert [source["page_number"] for source in sources] == [None, 4]
+    assert [source["chunk_id"] for source in sources] == [
+        chunks[0].id,
+        chunks[1].id,
+    ]
+    assert [source["text"] for source in sources] == [
+        chunks[0].text,
+        chunks[1].text,
+    ]
 
 
 def test_ask_respects_configured_generation_context_limit(api_client, monkeypatch):

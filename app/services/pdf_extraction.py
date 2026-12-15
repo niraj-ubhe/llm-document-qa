@@ -6,6 +6,7 @@ from typing import BinaryIO
 
 from pypdf import PdfReader
 
+from app.services.page_text import PAGE_TEXT_ENCODING_VERSION, serialize_page_texts
 
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
 UPLOAD_CHUNK_SIZE = 64 * 1024
@@ -22,11 +23,27 @@ class PDFProcessingError(Exception):
 
 
 @dataclass(frozen=True)
+class PDFPage:
+    page_number: int
+    text: str
+
+
+@dataclass(frozen=True)
 class PDFExtraction:
     filename: str
     page_count: int
     text: str
     status: str
+    pages: tuple[PDFPage, ...]
+
+    @property
+    def stored_text(self) -> str:
+        """Keep page boundaries for future reprocessing in the existing text column."""
+        return serialize_page_texts([page.text for page in self.pages])
+
+    @property
+    def stored_text_version(self) -> int:
+        return PAGE_TEXT_ENCODING_VERSION
 
 
 def extract_pdf_text(
@@ -88,19 +105,18 @@ def extract_pdf_text(
                 400, "The PDF is invalid or cannot be read."
             ) from error
 
-        page_texts = []
+        pages = []
         page_extraction_failed = False
         for page_number in range(page_count):
             try:
                 page_text = reader.pages[page_number].extract_text()
             except Exception:
                 page_extraction_failed = True
-                continue
+                page_text = ""
 
-            if page_text:
-                page_texts.append(page_text)
+            pages.append(PDFPage(page_number + 1, page_text or ""))
 
-        extracted_text = "\n\n".join(page_texts).strip()
+        extracted_text = "\n\n".join(page.text for page in pages if page.text).strip()
         if not extracted_text:
             raise PDFProcessingError(
                 422, "The PDF contains no extractable text."
@@ -111,4 +127,5 @@ def extract_pdf_text(
         page_count=page_count,
         text=extracted_text,
         status="partial" if page_extraction_failed else "extracted",
+        pages=tuple(pages),
     )

@@ -1,6 +1,13 @@
 import pytest
 
-from app.services.chunking import chunk_text
+from app.services.chunking import (
+    chunk_pages,
+    chunk_stored_text_pages,
+    chunk_text,
+)
+from app.services.page_text import (
+    serialize_page_texts,
+)
 
 
 def test_short_text_produces_one_chunk():
@@ -96,3 +103,36 @@ def test_empty_or_whitespace_text_has_no_chunks(text):
 def test_invalid_chunk_settings_are_rejected(chunk_size, overlap):
     with pytest.raises(ValueError):
         chunk_text("some text", chunk_size=chunk_size, overlap=overlap)
+
+
+def test_page_chunking_keeps_chunks_within_their_source_page():
+    chunks = chunk_pages(
+        [(1, "First page sentence."), (2, "Second page sentence.")],
+        chunk_size=100,
+        overlap=0,
+    )
+
+    assert [(chunk.text, chunk.page_number) for chunk in chunks] == [
+        ("First page sentence.", 1),
+        ("Second page sentence.", 2),
+    ]
+
+
+def test_reprocessing_recovers_page_markers_and_leaves_legacy_text_unpaged():
+    page_delimited = chunk_stored_text_pages(
+        serialize_page_texts(["First page text.", "Second page text."]),
+        encoding_version=1,
+        chunk_size=100,
+        overlap=0,
+    )
+    legacy = chunk_stored_text_pages(
+        "Legacy extracted text.", chunk_size=100, overlap=0
+    )
+
+    assert [(chunk.text, chunk.page_number) for chunk in page_delimited] == [
+        ("First page text.", 1),
+        ("Second page text.", 2),
+    ]
+    assert [(chunk.text, chunk.page_number) for chunk in legacy] == [
+        ("Legacy extracted text.", None)
+    ]

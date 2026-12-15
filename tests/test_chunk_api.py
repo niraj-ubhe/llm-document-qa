@@ -3,6 +3,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 import app.main as main_module
 from app.models import Document, DocumentChunk
+from app.services.page_text import serialize_page_texts
 from app.services.chunking import chunk_text
 from app.services.openrouter import ProviderError
 
@@ -22,6 +23,52 @@ def make_text_pdf(text: str) -> bytes:
         offsets.append(len(pdf))
         pdf.extend(f"{object_number} 0 obj\n".encode() + body + b"\nendobj\n")
 
+    xref_offset = len(pdf)
+    pdf.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+    for offset in offsets[1:]:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(
+        (
+            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref_offset}\n%%EOF\n"
+        ).encode()
+    )
+    return bytes(pdf)
+
+
+def make_multi_page_text_pdf(texts: list[str]) -> bytes:
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        (
+            f"<< /Type /Pages /Kids [{ ' '.join(f'{3 + index * 3} 0 R' for index in range(len(texts))) }] "
+            f"/Count {len(texts)} >>"
+        ).encode("ascii"),
+    ]
+    for index, text in enumerate(texts):
+        page_id = 3 + index * 3
+        content_id = page_id + 2
+        content = f"BT /F1 12 Tf 10 100 Td ({text}) Tj ET".encode("ascii")
+        objects.extend(
+            [
+                (
+                    f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+                    f"/Resources << /Font << /F1 {page_id + 1} 0 R >> >> "
+                    f"/Contents {content_id} 0 R >>"
+                ).encode("ascii"),
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                b"<< /Length "
+                + str(len(content)).encode()
+                + b" >>\nstream\n"
+                + content
+                + b"\nendstream",
+            ]
+        )
+
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for object_number, body in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{object_number} 0 obj\n".encode() + body + b"\nendobj\n")
     xref_offset = len(pdf)
     pdf.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
     for offset in offsets[1:]:
@@ -75,7 +122,8 @@ def test_upload_saves_document_and_ordered_chunks(api_client, monkeypatch):
             .where(DocumentChunk.document_id == uploaded["id"])
             .order_by(DocumentChunk.chunk_index)
         ).all()
-        assert document.extracted_text == "abcdefghij"
+        assert document.extracted_text == serialize_page_texts(["abcdefghij"])
+        assert document.extracted_text_version == 1
         assert [chunk.text for chunk in chunks] == ["abcdef", "efghij"]
         assert [chunk.chunk_index for chunk in chunks] == [0, 1]
         assert all(chunk.document_id == document.id for chunk in chunks)
@@ -83,6 +131,7 @@ def test_upload_saves_document_and_ordered_chunks(api_client, monkeypatch):
 
     ordered = client.get(f"/documents/{uploaded['id']}/chunks")
     assert [chunk["chunk_index"] for chunk in ordered.json()] == [0, 1]
+    assert [chunk["page_number"] for chunk in ordered.json()] == [1, 1]
 
     listed = client.get(f"/documents/{uploaded['id']}/chunks?limit=1")
     assert listed.status_code == 200
@@ -94,6 +143,48 @@ def test_upload_saves_document_and_ordered_chunks(api_client, monkeypatch):
     assert single.status_code == 200
     assert single.json()["text"] == "efghij"
 
+
+def test_upload_preserves_page_numbers_and_boundaries(api_client, monkeypatch):
+    client, sessions, _ = api_client
+    monkeypatch.setattr(main_module, "CHUNK_SIZE", 100)
+    monkeypatch.setattr(main_module, "CHUNK_OVERLAP", 0)
+    monkeypatch.setattr(
+        main_module,
+        "embed_texts",
+        lambda texts: [[1.0] + [0.0] * 2047 for _ in texts],
+    )
+
+    response = client.post(
+        "/documents/upload",
+        files={
+            "file": (
+                "two-pages.pdf",
+                make_multi_page_text_pdf(["First page text.", "Second page policy."]),
+                "application/pdf",
+            )
+        },
+    )
+
+    assert response.status_code == 201
+    with sessions() as session:
+        document = session.get(Document, response.json()["id"])
+        chunks = session.scalars(
+            select(DocumentChunk)
+            .where(DocumentChunk.document_id == document.id)
+            .order_by(DocumentChunk.chunk_index)
+        ).all()
+        assert [chunk.page_number for chunk in chunks] == [1, 2]
+        assert [chunk.text for chunk in chunks] == [
+            "First page text.",
+            "Second page policy.",
+        ]
+        assert document.extracted_text == (
+            serialize_page_texts(["First page text.", "Second page policy."])
+        )
+        assert document.extracted_text_version == 1
+
+    listed_chunks = client.get(f"/documents/{response.json()['id']}/chunks")
+    assert [chunk["page_number"] for chunk in listed_chunks.json()] == [1, 2]
 
 def test_missing_document_and_chunk_return_404(api_client):
     client, _, _ = api_client
@@ -184,8 +275,62 @@ def test_reprocess_replaces_chunks_and_preserves_document(api_client, monkeypatc
         assert document.extracted_text == text
         assert document.status == "partial"
         assert [chunk.text for chunk in chunks] == expected_chunks
+        assert all(chunk.page_number is None for chunk in chunks)
         assert [chunk.chunk_index for chunk in chunks] == list(range(len(expected_chunks)))
         assert all(chunk.embedding is not None for chunk in chunks)
+
+
+def test_reprocess_preserves_page_numbers_for_new_page_delimited_text(
+    api_client, monkeypatch
+):
+    client, sessions, _ = api_client
+    extracted_text = serialize_page_texts(["First page.", "Second page."])
+    with sessions() as session:
+        document = Document(
+            filename="pages.pdf",
+            content_type="application/pdf",
+            status="extracted",
+            extracted_text=extracted_text,
+            extracted_text_version=1,
+        )
+        session.add(document)
+        session.flush()
+        document_id = document.id
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_index=0,
+                text="old chunk",
+                page_number=1,
+                embedding=[0.25] * 2048,
+            )
+        )
+        session.commit()
+
+    monkeypatch.setattr(main_module, "CHUNK_SIZE", 100)
+    monkeypatch.setattr(main_module, "CHUNK_OVERLAP", 0)
+    monkeypatch.setattr(
+        main_module,
+        "embed_texts",
+        lambda chunks: [[0.5] * 2048 for _ in chunks],
+    )
+
+    for _ in range(2):
+        response = client.post(f"/documents/{document_id}/reprocess")
+        assert response.status_code == 200
+    with sessions() as session:
+        document = session.get(Document, document_id)
+        chunks = session.scalars(
+            select(DocumentChunk)
+            .where(DocumentChunk.document_id == document_id)
+            .order_by(DocumentChunk.chunk_index)
+        ).all()
+        assert document.extracted_text == extracted_text
+        assert document.extracted_text_version == 1
+        assert [(chunk.text, chunk.page_number) for chunk in chunks] == [
+            ("First page.", 1),
+            ("Second page.", 2),
+        ]
 
 
 def test_reprocess_database_failure_restores_old_chunks(api_client, monkeypatch):

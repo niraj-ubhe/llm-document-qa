@@ -34,7 +34,7 @@ from app.schemas import (
     SearchRequest,
     SearchResponse,
 )
-from app.services.chunking import chunk_text
+from app.services.chunking import chunk_pages, chunk_stored_text_pages
 from app.services.embeddings import embed_texts
 from app.services.generation import NOT_FOUND_ANSWER, generate_answer
 from app.services.openrouter import ProviderError
@@ -188,9 +188,12 @@ def upload_document(
             status_code=error.status_code, detail=error.detail
         ) from error
 
-    document_chunks = chunk_text(
-        extraction.text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP
+    page_chunks = chunk_pages(
+        [(page.page_number, page.text) for page in extraction.pages],
+        chunk_size=CHUNK_SIZE,
+        overlap=CHUNK_OVERLAP,
     )
+    document_chunks = [chunk.text for chunk in page_chunks]
     if not document_chunks:
         raise HTTPException(status_code=422, detail="The PDF contains no chunkable text.")
 
@@ -208,7 +211,8 @@ def upload_document(
         filename=extraction.filename,
         content_type="application/pdf",
         status=extraction.status,
-        extracted_text=extraction.text,
+        extracted_text=extraction.stored_text,
+        extracted_text_version=extraction.stored_text_version,
     )
     db.add(document)
 
@@ -220,6 +224,7 @@ def upload_document(
                 chunk_index=chunk_index,
                 text=chunk,
                 embedding=embeddings[chunk_index],
+                page_number=page_chunks[chunk_index].page_number,
             )
             for chunk_index, chunk in enumerate(document_chunks)
         )
@@ -254,6 +259,7 @@ def reprocess_document(
         if document is None:
             raise HTTPException(status_code=404, detail="Document not found.")
         extracted_text = document.extracted_text
+        extracted_text_version = document.extracted_text_version
     except SQLAlchemyError as error:
         raise HTTPException(
             status_code=503, detail="Could not retrieve document text."
@@ -265,9 +271,13 @@ def reprocess_document(
             detail="This document has no stored extracted text to reprocess.",
         )
 
-    document_chunks = chunk_text(
-        extracted_text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP
+    page_chunks = chunk_stored_text_pages(
+        extracted_text,
+        encoding_version=extracted_text_version,
+        chunk_size=CHUNK_SIZE,
+        overlap=CHUNK_OVERLAP,
     )
+    document_chunks = [chunk.text for chunk in page_chunks]
     if not document_chunks:
         raise HTTPException(status_code=422, detail="The document contains no chunkable text.")
 
@@ -292,6 +302,11 @@ def reprocess_document(
                     status_code=409,
                     detail="Stored document text changed during reprocessing; retry.",
                 )
+            if current_document.extracted_text_version != extracted_text_version:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Stored document text format changed during reprocessing; retry.",
+                )
 
             db.execute(
                 delete(DocumentChunk).where(
@@ -304,6 +319,7 @@ def reprocess_document(
                     chunk_index=chunk_index,
                     text=chunk,
                     embedding=embeddings[chunk_index],
+                    page_number=page_chunks[chunk_index].page_number,
                 )
                 for chunk_index, chunk in enumerate(document_chunks)
             )
@@ -436,6 +452,7 @@ def search_documents(request: SearchRequest, db: Session = Depends(get_db)):
                 "chunk_id": chunk.id,
                 "chunk_index": chunk.chunk_index,
                 "filename": chunk.document.filename,
+                "page_number": chunk.page_number,
                 "similarity_score": similarity,
                 "relevance_score": relevance,
                 "text": chunk.text,
@@ -503,6 +520,8 @@ def ask_documents(request: SearchRequest, db: Session = Depends(get_db)):
                 chunk_id=chunk.id,
                 chunk_index=chunk.chunk_index,
                 filename=chunk.document.filename,
+                page_number=chunk.page_number,
+                text=chunk.text,
             )
             for chunk in source_chunks
         ],

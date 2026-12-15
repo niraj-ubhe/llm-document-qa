@@ -35,6 +35,7 @@ class DocumentChunkResponse(BaseModel):
     document_id: int
     chunk_index: int
     text: str
+    page_number: int | None = None
     created_at: datetime
 
 
@@ -56,6 +57,7 @@ class SearchResult(BaseModel):
     chunk_id: int
     chunk_index: int
     filename: str | None
+    page_number: int | None = None
     similarity_score: float
     relevance_score: float
     text: str
@@ -71,6 +73,8 @@ class AskSource(BaseModel):
     chunk_id: int
     chunk_index: int
     filename: str | None
+    page_number: int | None = None
+    text: str
 
 
 class AskResponse(BaseModel):

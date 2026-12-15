@@ -1,13 +1,50 @@
 """Split extracted text while preferring paragraph and sentence boundaries."""
 
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 import re
+from collections.abc import Sequence
 
 from app.config import CHUNK_OVERLAP, CHUNK_SIZE
+from app.services.page_text import parse_stored_page_text, sanitize_page_content
 
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n+")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])[\"'”’)}\]]*\s+")
 _TOKEN = re.compile(r"\S+")
+
+
+@dataclass(frozen=True)
+class PageChunk:
+    text: str
+    page_number: int | None
+
+
+def chunk_pages(
+    pages: Sequence[tuple[int | None, str]],
+    chunk_size: int = CHUNK_SIZE,
+    overlap: int = CHUNK_OVERLAP,
+) -> list[PageChunk]:
+    """Chunk each page independently so every new chunk has one exact page."""
+    return [
+        PageChunk(text=chunk, page_number=page_number)
+        for page_number, text in pages
+        for chunk in chunk_text(
+            sanitize_page_content(text),
+            chunk_size=chunk_size,
+            overlap=overlap,
+        )
+    ]
+
+
+def chunk_stored_text_pages(
+    text: str,
+    encoding_version: int | None = None,
+    chunk_size: int = CHUNK_SIZE,
+    overlap: int = CHUNK_OVERLAP,
+) -> list[PageChunk]:
+    """Reprocess page-delimited text; legacy plain text keeps page_number=None."""
+    pages = parse_stored_page_text(text, encoding_version=encoding_version)
+    return chunk_pages(pages, chunk_size=chunk_size, overlap=overlap)
 
 
 def _last_boundary_before(
