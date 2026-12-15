@@ -81,6 +81,98 @@ def test_upload_uses_real_multipart_contract_and_checks_pdf():
         client.upload_pdf("bad.pdf", b"not a pdf")
 
 
+def test_upload_success_logs_safe_validation_and_request_timing(caplog):
+    api_key = "PRIVATE_API_KEY_SENTINEL"
+    pdf_content = b"%PDF-1.4\nPRIVATE_DOCUMENT_CONTENT_SENTINEL"
+    session = FakeSession(
+        FakeResponse(status_code=201, body={"id": 12, "chunk_count": 1})
+    )
+    client = DocumentQAClient(
+        "https://api.example", api_key, session=session
+    )
+
+    with caplog.at_level("INFO", logger="streamlit_app.upload"):
+        result = client.upload_pdf("private-name.pdf", pdf_content)
+
+    assert result == {"id": 12, "chunk_count": 1}
+    assert "event=pdf_upload_validation" in caplog.text
+    assert "size_bytes=" in caplog.text
+    assert "signature_valid=True" in caplog.text
+    assert "event=pdf_upload_request_started" in caplog.text
+    assert "backend_url_present=True" in caplog.text
+    assert "event=pdf_upload_response_received status_code=201" in caplog.text
+    assert "elapsed_ms=" in caplog.text
+    assert api_key not in caplog.text
+    assert pdf_content.decode() not in caplog.text
+    assert "private-name.pdf" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected_category"),
+    [
+        (
+            "Could not generate document embeddings. Check OpenRouter configuration and retry.",
+            "provider_failure",
+        ),
+        ("Could not save the uploaded document.", "database_persistence_failure"),
+    ],
+)
+def test_upload_503_logs_sanitized_backend_error_category(
+    detail, expected_category, caplog
+):
+    session = FakeSession(FakeResponse(status_code=503, body={"detail": detail}))
+    client = DocumentQAClient("https://api.example", "private-key", session=session)
+
+    with caplog.at_level("INFO", logger="streamlit_app.upload"):
+        with pytest.raises(APIError) as error:
+            client.upload_pdf("guide.pdf", b"%PDF-1.4\nbody")
+
+    assert error.value.status_code == 503
+    assert "event=pdf_upload_response_received status_code=503" in caplog.text
+    assert f"error_category={expected_category}" in caplog.text
+    assert detail not in caplog.text
+    assert "private-key" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("exception", "expected_category", "exception_type"),
+    [
+        (
+            requests.ConnectionError("PRIVATE_CONNECTION_DETAIL"),
+            "connection_failure",
+            "ConnectionError",
+        ),
+        (
+            requests.Timeout("PRIVATE_TIMEOUT_DETAIL"),
+            "timeout",
+            "Timeout",
+        ),
+    ],
+)
+def test_upload_transport_failures_log_category_and_keep_cause(
+    exception, expected_category, exception_type, caplog
+):
+    class FailingSession:
+        def request(self, *_args, **_kwargs):
+            raise exception
+
+    client = DocumentQAClient(
+        "https://api.example", "private-key", session=FailingSession()
+    )
+
+    with caplog.at_level("INFO", logger="streamlit_app.upload"):
+        with pytest.raises(APIError) as error:
+            client.upload_pdf("guide.pdf", b"%PDF-1.4\nbody")
+
+    assert error.value.__cause__ is exception
+    assert f"error_category={expected_category}" in caplog.text
+    assert f"exception_type={exception_type}" in caplog.text
+    assert "elapsed_ms=" in caplog.text
+    assert "PRIVATE_CONNECTION_DETAIL" not in caplog.text
+    assert "PRIVATE_TIMEOUT_DETAIL" not in caplog.text
+    assert "private-key" not in caplog.text
+
+
 @pytest.mark.parametrize("status", [401, 413, 415, 422, 429, 503, 500])
 def test_backend_errors_are_mapped_to_safe_messages(status):
     session = FakeSession(FakeResponse(status_code=status, body={"detail": "secret connection string"}))
@@ -112,5 +204,6 @@ def test_unexpected_non_json_response_is_safe():
     client = DocumentQAClient("https://api.example", "private-key", session=session)
     with pytest.raises(APIError) as error:
         client.ask("Question?")
+    assert isinstance(error.value.__cause__, ValueError)
     assert "sensitive backend body" not in str(error.value)
     assert "private-key" not in str(error.value)

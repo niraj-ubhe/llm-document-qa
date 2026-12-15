@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import logging
+import sys
 from typing import Any
 
 import streamlit as st
 
-from api_client import APIError, DocumentQAClient
+from api_client import APIError, DocumentQAClient, logger as upload_logger
 from config import load_config
+
+if not upload_logger.handlers:
+    _upload_log_handler = logging.StreamHandler(sys.stderr)
+    _upload_log_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+    )
+    upload_logger.addHandler(_upload_log_handler)
+upload_logger.propagate = False
 
 
 st.set_page_config(page_title="LLM Document Q&A", page_icon="📄", layout="wide")
@@ -107,6 +117,11 @@ with upload_tab:
         col_name.markdown(f"**Selected:** {upload.name}")
         col_size.metric("File size", f"{len(data) / (1024 * 1024):.2f} MiB")
         if st.button("Upload document", type="primary", disabled=not config.protected_actions_ready, use_container_width=True):
+            upload_logger.info(
+                "event=pdf_upload_button_activated backend_url_present=%s backend_url_valid=%s",
+                bool(backend_url),
+                config.backend_url_valid,
+            )
             with st.spinner("Uploading and processing the PDF…"):
                 try:
                     result = client.upload_pdf(upload.name, data, upload.type or "application/pdf")

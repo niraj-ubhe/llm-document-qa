@@ -193,7 +193,9 @@ def test_missing_document_and_chunk_return_404(api_client):
     assert client.get("/chunks/999").status_code == 404
 
 
-def test_database_failure_rolls_back_document_and_chunks(api_client, monkeypatch):
+def test_database_failure_logs_sanitized_traceback_and_rolls_back_document_and_chunks(
+    api_client, monkeypatch, caplog
+):
     client, sessions, test_engine = api_client
     monkeypatch.setattr(main_module, "CHUNK_SIZE", 6)
     monkeypatch.setattr(main_module, "CHUNK_OVERLAP", 2)
@@ -203,22 +205,35 @@ def test_database_failure_rolls_back_document_and_chunks(api_client, monkeypatch
         lambda texts: [[1.0] + [0.0] * 2047 for _ in texts],
     )
 
+    failure_detail = "PRIVATE_DB_ERROR_DETAIL"
+
     def fail_when_inserting_a_chunk(
         connection, cursor, statement, parameters, context, executemany
     ):
         if statement.lstrip().upper().startswith("INSERT INTO DOCUMENT_CHUNKS"):
-            raise SQLAlchemyError("Injected test database failure")
+            raise SQLAlchemyError(failure_detail)
 
     event.listen(test_engine, "before_cursor_execute", fail_when_inserting_a_chunk)
     try:
         response = client.post(
             "/documents/upload",
-            files={"file": ("notes.pdf", make_text_pdf("abcdefghij"), "application/pdf")},
+            files={
+                "file": (
+                    "notes.pdf",
+                    make_text_pdf("PRIVATE_DOCUMENT_CONTENT"),
+                    "application/pdf",
+                )
+            },
         )
     finally:
         event.remove(test_engine, "before_cursor_execute", fail_when_inserting_a_chunk)
 
     assert response.status_code == 503
+    assert "operation_stage=chunk_commit" in caplog.text
+    assert "exception_type=SQLAlchemyError" in caplog.text
+    assert "traceback=" in caplog.text
+    assert failure_detail not in caplog.text
+    assert "PRIVATE_DOCUMENT_CONTENT" not in caplog.text
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(Document)) == 0
         assert session.scalar(select(func.count()).select_from(DocumentChunk)) == 0

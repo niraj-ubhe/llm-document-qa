@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from time import perf_counter
 from typing import Any
 
 import requests
@@ -9,6 +11,8 @@ import requests
 
 DEFAULT_BACKEND_URL = "https://llm-document-qa.onrender.com"
 MAX_PDF_BYTES = 10 * 1024 * 1024
+logger = logging.getLogger("streamlit_app.upload")
+logger.setLevel(logging.INFO)
 
 
 class APIError(Exception):
@@ -47,6 +51,30 @@ def _safe_error(status_code: int) -> str:
     return "The document service could not complete this request. Please try again later."
 
 
+def _backend_error_category(status_code: int, response: requests.Response) -> str:
+    """Classify known backend responses without logging their raw response body."""
+    if status_code == 503:
+        try:
+            body = response.json()
+        except (ValueError, requests.JSONDecodeError):
+            body = None
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if detail == "Could not generate document embeddings. Check OpenRouter configuration and retry.":
+            return "provider_failure"
+        if detail == "Could not save the uploaded document.":
+            return "database_persistence_failure"
+        return "service_unavailable"
+    if status_code in {400, 413, 415, 422}:
+        return "pdf_validation_failure"
+    if status_code == 401:
+        return "authentication_failure"
+    if status_code == 429:
+        return "rate_limited"
+    if status_code >= 500:
+        return "backend_failure"
+    return "http_failure"
+
+
 class DocumentQAClient:
     def __init__(
         self,
@@ -77,6 +105,13 @@ class DocumentQAClient:
         return {"X-API-Key": self.api_key} if protected else {}
 
     def _request(self, method: str, path: str, *, protected: bool = True, **kwargs: Any) -> Any:
+        is_upload = method.upper() == "POST" and path.rstrip("/") == "/documents/upload"
+        started = perf_counter()
+        if is_upload:
+            logger.info(
+                "event=pdf_upload_request_started method=POST endpoint=documents/upload backend_url_present=%s",
+                bool(self.backend_url),
+            )
         try:
             response = self.session.request(
                 method,
@@ -85,18 +120,38 @@ class DocumentQAClient:
                 timeout=self.timeout,
                 **kwargs,
             )
-        except requests.Timeout:
+        except requests.Timeout as error:
+            if is_upload:
+                logger.warning(
+                    "event=pdf_upload_request_failed error_category=timeout elapsed_ms=%d exception_type=%s",
+                    round((perf_counter() - started) * 1000),
+                    type(error).__name__,
+                )
             raise APIError(
                 "The document service took too long to respond. Please try again.",
                 category="timeout",
-            ) from None
-        except requests.RequestException:
+            ) from error
+        except requests.RequestException as error:
+            if is_upload:
+                logger.warning(
+                    "event=pdf_upload_request_failed error_category=connection_failure elapsed_ms=%d exception_type=%s",
+                    round((perf_counter() - started) * 1000),
+                    type(error).__name__,
+                )
             raise APIError(
                 "The document service could not be reached. Please try again later.",
                 category="unreachable",
-            ) from None
+            ) from error
 
         if not response.ok:
+            if is_upload:
+                error_category = _backend_error_category(response.status_code, response)
+                logger.warning(
+                    "event=pdf_upload_response_received status_code=%s elapsed_ms=%d error_category=%s",
+                    response.status_code,
+                    round((perf_counter() - started) * 1000),
+                    error_category,
+                )
             raise APIError(
                 _safe_error(response.status_code),
                 category="http",
@@ -104,10 +159,28 @@ class DocumentQAClient:
             )
         try:
             body = response.json()
-        except (ValueError, requests.JSONDecodeError):
-            raise APIError("The document service returned an unexpected response.") from None
+        except (ValueError, requests.JSONDecodeError) as error:
+            if is_upload:
+                logger.warning(
+                    "event=pdf_upload_response_received status_code=%s elapsed_ms=%d error_category=invalid_response",
+                    response.status_code,
+                    round((perf_counter() - started) * 1000),
+                )
+            raise APIError("The document service returned an unexpected response.") from error
         if not isinstance(body, dict):
+            if is_upload:
+                logger.warning(
+                    "event=pdf_upload_response_received status_code=%s elapsed_ms=%d error_category=invalid_response",
+                    response.status_code,
+                    round((perf_counter() - started) * 1000),
+                )
             raise APIError("The document service returned an unexpected response.")
+        if is_upload:
+            logger.info(
+                "event=pdf_upload_response_received status_code=%s elapsed_ms=%d error_category=none",
+                response.status_code,
+                round((perf_counter() - started) * 1000),
+            )
         return body
 
     def health(self) -> dict[str, Any]:
@@ -117,13 +190,25 @@ class DocumentQAClient:
         return self._request("GET", "/ready", protected=False)
 
     def upload_pdf(self, filename: str, content: bytes, content_type: str = "application/pdf") -> dict[str, Any]:
-        if not filename.lower().endswith(".pdf") or content_type not in {"application/pdf", "application/octet-stream"}:
+        filename_is_pdf = filename.lower().endswith(".pdf")
+        content_type_allowed = content_type in {"application/pdf", "application/octet-stream"}
+        signature_valid = b"%PDF-" in content[:1024]
+        logger.info(
+            "event=pdf_upload_validation size_bytes=%d limit_bytes=%d filename_is_pdf=%s content_type_allowed=%s content_nonempty=%s signature_valid=%s",
+            len(content),
+            MAX_PDF_BYTES,
+            filename_is_pdf,
+            content_type_allowed,
+            bool(content),
+            signature_valid,
+        )
+        if not filename_is_pdf or not content_type_allowed:
             raise APIError("Choose a PDF file.")
         if not content:
             raise APIError("This file is empty.")
         if len(content) > MAX_PDF_BYTES:
             raise APIError("This PDF is larger than the 10 MiB upload limit.")
-        if b"%PDF-" not in content[:1024]:
+        if not signature_valid:
             raise APIError("The selected file does not have a valid PDF signature.")
         return self._request(
             "POST",

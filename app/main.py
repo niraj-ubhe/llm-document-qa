@@ -1,8 +1,10 @@
 from contextlib import asynccontextmanager
 from collections import defaultdict, deque
+import logging
 from secrets import compare_digest
 from threading import Lock
 from time import monotonic
+import traceback
 from fastapi import Depends, FastAPI, File, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -46,6 +48,8 @@ from app.services.pdf_extraction import (
 from app.services.reranking import rerank_candidates
 from app.services.retrieval import rank_candidates
 from app.services.source_attribution import select_supporting_chunks
+
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -216,8 +220,10 @@ def upload_document(
     )
     db.add(document)
 
+    persistence_stage = "document_flush"
     try:
         db.flush()
+        persistence_stage = "chunk_enqueue"
         db.add_all(
             DocumentChunk(
                 document_id=document.id,
@@ -228,9 +234,21 @@ def upload_document(
             )
             for chunk_index, chunk in enumerate(document_chunks)
         )
+        persistence_stage = "chunk_commit"
         db.commit()
+        persistence_stage = "document_refresh"
         db.refresh(document)
     except SQLAlchemyError as error:
+        # SQLAlchemy exceptions can include SQL parameters. Log stack frames,
+        # exception type, and operation stage without formatting the exception
+        # value or request/document data.
+        stack_trace = "".join(traceback.format_tb(error.__traceback__)).rstrip()
+        logger.error(
+            "PDF upload persistence failed operation_stage=%s exception_type=%s traceback=%s",
+            persistence_stage,
+            type(error).__name__,
+            stack_trace,
+        )
         db.rollback()
         raise HTTPException(
             status_code=503, detail="Could not save the uploaded document."
