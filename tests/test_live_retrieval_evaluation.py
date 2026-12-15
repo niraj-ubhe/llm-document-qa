@@ -66,3 +66,24 @@ def test_live_dataset_rejects_unknown_chunk_labels(tmp_path):
 
     with pytest.raises(ValueError, match="unknown chunks"):
         build_corpus(loaded)
+
+
+def test_answer_dataset_has_fact_slots_and_unanswerable_cases():
+    dataset = load_dataset(DATASET_PATH)
+
+    answerable = [case for case in dataset["cases"] if case["answerable"]]
+    unanswerable = [case for case in dataset["cases"] if not case["answerable"]]
+    assert len(answerable) == 7
+    assert all(case["answer_facts"] for case in answerable)
+    assert len(unanswerable) == 2
+    assert all(case["answer_facts"] == [] for case in unanswerable)
+
+
+def test_live_answer_evaluation_requires_explicit_fact_slots(monkeypatch):
+    from scripts import evaluate_live_answers
+
+    monkeypatch.setattr(evaluate_live_answers, "OPENROUTER_API_KEY", "configured")
+    with pytest.raises(ValueError, match="requires answer fact slots"):
+        evaluate_live_answers.evaluate_live_answers(
+            {"cases": [{"id": "bad", "answerable": True, "expected_answer": "x"}]}
+        )

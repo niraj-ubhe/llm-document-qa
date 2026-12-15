@@ -18,7 +18,11 @@
       "expected_answer": "Full-time employees receive 18 days of paid annual leave per calendar year.",
       "answerable": true,
       "relevant_document_ids": ["northstar-handbook-sample"],
-      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-4"]
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-4"],
+      "answer_facts": [
+        {"id": "leave-days", "accepted_forms": ["18 days", "eighteen days"]},
+        {"id": "leave-period", "accepted_forms": ["per calendar year", "each calendar year", "every calendar year", "annually"]}
+      ]
     },
     {
       "id": "remote-work-days",
@@ -26,7 +30,11 @@
       "expected_answer": "Tuesdays and Fridays.",
       "answerable": true,
       "relevant_document_ids": ["northstar-handbook-sample"],
-      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-1", "northstar-handbook-sample:chunk-2"]
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-1", "northstar-handbook-sample:chunk-2"],
+      "answer_facts": [
+        {"id": "remote-tuesday", "accepted_forms": ["tuesday", "tuesdays"]},
+        {"id": "remote-friday", "accepted_forms": ["friday", "fridays"]}
+      ]
     },
     {
       "id": "additional-remote-day-approval",
@@ -34,7 +42,11 @@
       "expected_answer": "Manager approval must be requested at least five business days in advance.",
       "answerable": true,
       "relevant_document_ids": ["northstar-handbook-sample"],
-      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-2"]
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-2"],
+      "answer_facts": [
+        {"id": "approval", "accepted_forms": ["manager approval", "manager's approval", "approval from the manager"]},
+        {"id": "advance-notice", "accepted_forms": ["five business days", "5 business days", "five working days", "5 working days"]}
+      ]
     },
     {
       "id": "office-hours",
@@ -42,7 +54,12 @@
       "expected_answer": "9:30 AM to 5:30 PM, Monday through Friday.",
       "answerable": true,
       "relevant_document_ids": ["northstar-handbook-sample"],
-      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-3"]
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-3"],
+      "answer_facts": [
+        {"id": "office-start", "accepted_forms": ["9:30 am", "9:30 a.m."]},
+        {"id": "office-end", "accepted_forms": ["5:30 pm", "5:30 p.m."]},
+        {"id": "office-days", "accepted_forms": ["monday through friday", "monday to friday", "weekdays"]}
+      ]
     },
     {
       "id": "engineering-planning-time",
@@ -50,7 +67,11 @@
       "expected_answer": "Every Monday at 10:00 AM.",
       "answerable": true,
       "relevant_document_ids": ["northstar-handbook-sample"],
-      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-5"]
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-5"],
+      "answer_facts": [
+        {"id": "meeting-day", "accepted_forms": ["monday"]},
+        {"id": "meeting-time", "accepted_forms": ["10:00 am", "10 am", "10 a.m."]}
+      ]
     },
     {
       "id": "equipment-support",
@@ -58,7 +79,10 @@
       "expected_answer": "The IT support team.",
       "answerable": true,
       "relevant_document_ids": ["northstar-handbook-sample"],
-      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-6"]
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-6"],
+      "answer_facts": [
+        {"id": "equipment-contact", "accepted_forms": ["it support team", "it team"]}
+      ]
     },
     {
       "id": "effective-date",
@@ -66,7 +90,10 @@
       "expected_answer": "March 1, 2026.",
       "answerable": true,
       "relevant_document_ids": ["northstar-handbook-sample"],
-      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-0"]
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-0"],
+      "answer_facts": [
+        {"id": "effective-date", "accepted_forms": ["march 1, 2026", "march 1 2026", "march 1st, 2026"]}
+      ]
     },
     {
       "id": "part-time-leave-ambiguity",
@@ -74,7 +101,8 @@
       "expected_answer": "The handbook only states the full-time entitlement; it does not specify part-time leave.",
       "answerable": false,
       "relevant_document_ids": ["northstar-handbook-sample"],
-      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-4"]
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-4"],
+      "answer_facts": []
     },
     {
       "id": "health-insurance-absent",
@@ -82,7 +110,8 @@
       "expected_answer": "The handbook does not specify a health insurance plan.",
       "answerable": false,
       "relevant_document_ids": [],
-      "relevant_chunk_ids": []
+      "relevant_chunk_ids": [],
+      "answer_facts": []
     }
   ]
 }

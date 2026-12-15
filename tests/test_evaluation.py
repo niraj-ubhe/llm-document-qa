@@ -10,6 +10,7 @@ from app.services import generation
 from app.services.evaluation import (
     abstention_metrics,
     answer_correctness_metrics,
+    answer_relevance_metrics,
     evaluate_prediction_metrics,
     faithfulness_anchor_metrics,
     retrieval_metrics,
@@ -231,6 +232,43 @@ def test_abstention_metrics_separate_false_answers_and_unnecessary_abstentions()
     assert result["false_answer_rate"] == 1.0
     assert result["unnecessary_abstentions"] == 1
     assert result["unnecessary_abstention_rate"] == 1.0
+
+
+def test_abstention_metrics_recognize_common_missing_evidence_phrases():
+    cases = [
+        {"id": "missing", "answerable": False},
+        {"id": "ambiguous", "answerable": False},
+        {"id": "unavailable", "answerable": False},
+    ]
+    predictions = {
+        "missing": {"answer": "The handbook does not state a plan."},
+        "ambiguous": {"answer": "This detail is not provided."},
+        "unavailable": {
+            "answer": "There is no information provided about this policy."
+        },
+    }
+
+    result = abstention_metrics(cases, predictions)
+
+    assert result["true_abstentions"] == 3
+    assert result["false_answer_rate"] == 0.0
+
+
+def test_answer_relevance_reports_lexical_overlap_not_semantic_score():
+    cases = [
+        {"id": "answerable", "expected_answer": "18 days per calendar year."},
+        {"id": "missing", "expected_answer": "The handbook does not specify insurance."},
+    ]
+    predictions = {
+        "answerable": {"answer": "18 days each calendar year."},
+        "missing": {"answer": "I could not find that information."},
+    }
+
+    result = answer_relevance_metrics(cases, predictions)
+
+    assert result["evaluated_cases"] == 2
+    assert result["per_case"][0]["token_f1"] > 0.5
+    assert "not a semantic" in result["interpretation"]
 
 
 def test_example_prediction_fixture_exercises_all_metric_groups(dataset):

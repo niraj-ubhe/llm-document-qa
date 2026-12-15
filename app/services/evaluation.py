@@ -83,9 +83,17 @@ _NUMBER_WORDS = {
 }
 _ABSTENTION_PHRASES = (
     "could not find", "cannot find", "not specified", "not found",
-    "not mentioned", "does not specify", "doesn't specify",
+    "not mentioned", "not stated", "does not specify", "doesn't specify",
+    "does not state", "doesn't state", "not provided", "no information provided",
+    "there is no information provided", "no mention of",
     "no information in the document", "information is unavailable",
 )
+_ANSWER_RELEVANCE_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "could",
+    "did", "do", "does", "for", "from", "how", "in", "is", "it", "of",
+    "on", "or", "the", "this", "to", "what", "when", "which", "who",
+    "with",
+}
 
 
 def _normalize_phrase(value: str) -> str:
@@ -182,6 +190,53 @@ def answer_correctness_metrics(
         if evaluated_cases
         else 0.0,
         "per_case": per_case,
+    }
+
+
+def answer_relevance_metrics(
+    dataset_cases: Sequence[dict], predictions_by_id: dict[str, dict]
+) -> dict:
+    """Measure answer/reference lexical overlap, not semantic relevance."""
+    case_scores = []
+    precision_total = 0.0
+    recall_total = 0.0
+    f1_total = 0.0
+
+    for case in dataset_cases:
+        expected_terms = {
+            term
+            for term in _normalize_phrase(case["expected_answer"]).split()
+            if term not in _ANSWER_RELEVANCE_STOP_WORDS
+        }
+        answer_terms = {
+            term
+            for term in _normalize_phrase(predictions_by_id[case["id"]]["answer"]).split()
+            if term not in _ANSWER_RELEVANCE_STOP_WORDS
+        }
+        overlap = expected_terms & answer_terms
+        precision = len(overlap) / len(answer_terms) if answer_terms else 0.0
+        recall = len(overlap) / len(expected_terms) if expected_terms else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        precision_total += precision
+        recall_total += recall
+        f1_total += f1
+        case_scores.append(
+            {
+                "case_id": case["id"],
+                "token_precision": precision,
+                "token_recall": recall,
+                "token_f1": f1,
+            }
+        )
+
+    count = len(case_scores)
+    return {
+        "mean_token_precision": precision_total / count if count else 0.0,
+        "mean_token_recall": recall_total / count if count else 0.0,
+        "mean_token_f1": f1_total / count if count else 0.0,
+        "evaluated_cases": count,
+        "interpretation": "Lexical overlap with curated expected answers; not a semantic or human relevance judgment.",
+        "per_case": case_scores,
     }
 
 
