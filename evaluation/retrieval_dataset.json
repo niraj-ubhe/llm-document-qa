@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "name": "Northstar handbook retrieval evaluation",
+  "annotation_provenance": "Questions, expected answers, and relevance labels were manually reviewed against the supplied sample PDF. Retrieval rankings are produced at evaluation time; no predictions or vectors are stored in this dataset.",
+  "source": {
+    "path": "docs/sample_northstar_handbook.pdf",
+    "sha256": "98f2a798db61af34d59304dd59b5df8aee48da2dd5f369b6f12cdbbb9482dce5",
+    "document_id": "northstar-handbook-sample",
+    "document_id_note": "Stable evaluation ID, not a PostgreSQL primary key.",
+    "chunk_size": 220,
+    "chunk_overlap": 40,
+    "expected_chunk_count": 7
+  },
+  "cases": [
+    {
+      "id": "annual-leave-entitlement",
+      "question": "What amount of paid annual leave can a full-time employee take each year?",
+      "expected_answer": "Full-time employees receive 18 days of paid annual leave per calendar year.",
+      "answerable": true,
+      "relevant_document_ids": ["northstar-handbook-sample"],
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-4"]
+    },
+    {
+      "id": "remote-work-days",
+      "question": "On which weekdays may eligible employees work from home?",
+      "expected_answer": "Tuesdays and Fridays.",
+      "answerable": true,
+      "relevant_document_ids": ["northstar-handbook-sample"],
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-1", "northstar-handbook-sample:chunk-2"]
+    },
+    {
+      "id": "additional-remote-day-approval",
+      "question": "How much advance notice and whose approval are needed for extra remote days?",
+      "expected_answer": "Manager approval must be requested at least five business days in advance.",
+      "answerable": true,
+      "relevant_document_ids": ["northstar-handbook-sample"],
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-2"]
+    },
+    {
+      "id": "office-hours",
+      "question": "What are the normal start and finish times on weekdays?",
+      "expected_answer": "9:30 AM to 5:30 PM, Monday through Friday.",
+      "answerable": true,
+      "relevant_document_ids": ["northstar-handbook-sample"],
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-3"]
+    },
+    {
+      "id": "engineering-planning-time",
+      "question": "When does engineering hold its weekly planning meeting?",
+      "expected_answer": "Every Monday at 10:00 AM.",
+      "answerable": true,
+      "relevant_document_ids": ["northstar-handbook-sample"],
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-5"]
+    },
+    {
+      "id": "equipment-support",
+      "question": "Who handles employee equipment requests and troubleshooting?",
+      "expected_answer": "The IT support team.",
+      "answerable": true,
+      "relevant_document_ids": ["northstar-handbook-sample"],
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-6"]
+    },
+    {
+      "id": "effective-date",
+      "question": "When did this handbook take effect?",
+      "expected_answer": "March 1, 2026.",
+      "answerable": true,
+      "relevant_document_ids": ["northstar-handbook-sample"],
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-0"]
+    },
+    {
+      "id": "part-time-leave-ambiguity",
+      "question": "How many paid annual leave days do part-time employees receive?",
+      "expected_answer": "The handbook only states the full-time entitlement; it does not specify part-time leave.",
+      "answerable": false,
+      "relevant_document_ids": ["northstar-handbook-sample"],
+      "relevant_chunk_ids": ["northstar-handbook-sample:chunk-4"]
+    },
+    {
+      "id": "health-insurance-absent",
+      "question": "What health insurance plan does the company provide?",
+      "expected_answer": "The handbook does not specify a health insurance plan.",
+      "answerable": false,
+      "relevant_document_ids": [],
+      "relevant_chunk_ids": []
+    }
+  ]
+}
