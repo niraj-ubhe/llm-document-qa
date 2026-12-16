@@ -1,5 +1,7 @@
+from types import SimpleNamespace
+
 from sqlalchemy import event, func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 import app.main as main_module
 from app.models import Document, DocumentChunk
@@ -193,7 +195,7 @@ def test_missing_document_and_chunk_return_404(api_client):
     assert client.get("/chunks/999").status_code == 404
 
 
-def test_database_failure_logs_sanitized_traceback_and_rolls_back_document_and_chunks(
+def test_document_flush_failure_logs_sanitized_postgres_details_and_recovers(
     api_client, monkeypatch, caplog
 ):
     client, sessions, test_engine = api_client
@@ -206,12 +208,40 @@ def test_database_failure_logs_sanitized_traceback_and_rolls_back_document_and_c
     )
 
     failure_detail = "PRIVATE_DB_ERROR_DETAIL"
+    private_document_text = "PRIVATE_DOCUMENT_CONTENT"
+    private_password = "PRIVATE_PASSWORD_SENTINEL"
+    private_api_key = "PRIVATE_API_KEY_SENTINEL"
+
+    class FakePsycopgError(Exception):
+        pass
+
+    driver_error = FakePsycopgError(failure_detail)
+    driver_error.sqlstate = "42703"
+    driver_error.diag = SimpleNamespace(
+        message_primary=(
+            'column "extracted_text_version" of relation "documents" '
+            'does not exist; password=PRIVATE_PASSWORD_SENTINEL'
+        ),
+        schema_name="public",
+        table_name="documents",
+        column_name="extracted_text_version",
+        constraint_name=None,
+    )
+    persistence_error = ProgrammingError(
+        "INSERT INTO documents (...) VALUES (...) RETURNING id",
+        {
+            "extracted_text": private_document_text,
+            "password": private_password,
+            "api_key": private_api_key,
+        },
+        driver_error,
+    )
 
     def fail_when_inserting_a_chunk(
         connection, cursor, statement, parameters, context, executemany
     ):
-        if statement.lstrip().upper().startswith("INSERT INTO DOCUMENT_CHUNKS"):
-            raise SQLAlchemyError(failure_detail)
+        if statement.lstrip().upper().startswith("INSERT INTO DOCUMENTS"):
+            raise persistence_error
 
     event.listen(test_engine, "before_cursor_execute", fail_when_inserting_a_chunk)
     try:
@@ -220,7 +250,7 @@ def test_database_failure_logs_sanitized_traceback_and_rolls_back_document_and_c
             files={
                 "file": (
                     "notes.pdf",
-                    make_text_pdf("PRIVATE_DOCUMENT_CONTENT"),
+                    make_text_pdf(private_document_text),
                     "application/pdf",
                 )
             },
@@ -229,14 +259,70 @@ def test_database_failure_logs_sanitized_traceback_and_rolls_back_document_and_c
         event.remove(test_engine, "before_cursor_execute", fail_when_inserting_a_chunk)
 
     assert response.status_code == 503
-    assert "operation_stage=chunk_commit" in caplog.text
-    assert "exception_type=SQLAlchemyError" in caplog.text
+    assert "operation_stage=document_flush" in caplog.text
+    assert "exception_type=ProgrammingError" in caplog.text
+    assert "driver_exception_type=FakePsycopgError" in caplog.text
+    assert "sqlstate=42703" in caplog.text
+    assert "postgres_primary=column [redacted] of relation [redacted]" in caplog.text
+    assert "password=[redacted]" in caplog.text
+    assert "schema_name=public" in caplog.text
+    assert "table_name=documents" in caplog.text
+    assert "column_name=extracted_text_version" in caplog.text
+    assert "constraint_name=none" in caplog.text
     assert "traceback=" in caplog.text
     assert failure_detail not in caplog.text
-    assert "PRIVATE_DOCUMENT_CONTENT" not in caplog.text
+    assert private_document_text not in caplog.text
+    assert private_password not in caplog.text
+    assert private_api_key not in caplog.text
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(Document)) == 0
         assert session.scalar(select(func.count()).select_from(DocumentChunk)) == 0
+
+    recovered = client.post(
+        "/documents/upload",
+        files={
+            "file": (
+                "notes.pdf",
+                make_text_pdf(private_document_text),
+                "application/pdf",
+            )
+        },
+    )
+    assert recovered.status_code == 201
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(Document)) == 1
+        assert session.scalar(select(func.count()).select_from(DocumentChunk)) > 0
+
+
+def test_postgres_diagnostics_redact_constraint_messages_and_values():
+    class FakePsycopgError(Exception):
+        pass
+
+    driver_error = FakePsycopgError("PRIVATE_DRIVER_MESSAGE")
+    driver_error.sqlstate = "23505"
+    driver_error.diag = SimpleNamespace(
+        message_primary=(
+            'duplicate key violates constraint "uq_documents_unique"; '
+            "Key (id)=(12345)"
+        ),
+        schema_name="public",
+        table_name="documents",
+        column_name=None,
+        constraint_name="uq_documents_unique",
+    )
+    error = ProgrammingError(
+        "INSERT INTO documents (...) VALUES (...) RETURNING id",
+        {"value": "PRIVATE_DOCUMENT_VALUE"},
+        driver_error,
+    )
+
+    diagnostics = main_module._postgres_diagnostics(error)
+
+    assert diagnostics["sqlstate"] == "23505"
+    assert diagnostics["table_name"] == "documents"
+    assert diagnostics["constraint_name"] == "uq_documents_unique"
+    assert diagnostics["postgres_primary"] == "omitted_for_privacy"
+    assert "PRIVATE" not in repr(diagnostics)
 
 
 def test_reprocess_replaces_chunks_and_preserves_document(api_client, monkeypatch):

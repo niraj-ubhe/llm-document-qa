@@ -12,6 +12,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from app.database import Base  # noqa: E402
 from app import models  # noqa: E402,F401
+from app.migration_lock import migration_lock  # noqa: E402
 
 config = context.config
 target_metadata = Base.metadata
@@ -44,15 +45,18 @@ def run_migrations_online() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
-    with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
-        )
-        with context.begin_transaction():
-            context.run_migrations()
-    connectable.dispose()
+    try:
+        with connectable.connect() as connection:
+            with migration_lock(connection):
+                context.configure(
+                    connection=connection,
+                    target_metadata=target_metadata,
+                    compare_type=True,
+                )
+                with context.begin_transaction():
+                    context.run_migrations()
+    finally:
+        connectable.dispose()
 
 
 if context.is_offline_mode():

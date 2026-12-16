@@ -1,12 +1,14 @@
 from contextlib import asynccontextmanager
 from collections import defaultdict, deque
 import logging
+import re
 from secrets import compare_digest
 from threading import Lock
 from time import monotonic
 import traceback
 from fastapi import Depends, FastAPI, File, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
+from sqlalchemy import inspect as sqlalchemy_inspect
 from sqlalchemy import text
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -50,6 +52,96 @@ from app.services.retrieval import rank_candidates
 from app.services.source_attribution import select_supporting_chunks
 
 logger = logging.getLogger(__name__)
+_PG_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,62}\Z")
+_PG_QUOTED_VALUE = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"")
+_SAFE_SCHEMA_SQLSTATES = {
+    "3F000",  # invalid_schema_name
+    "42703",  # undefined_column
+    "42704",  # undefined_object
+    "42710",  # duplicate_object
+    "42P01",  # undefined_table
+    "42P07",  # duplicate_table
+    "42804",  # datatype_mismatch
+}
+
+
+def _safe_pg_identifier(value: object) -> str:
+    if value is None:
+        return "none"
+    if isinstance(value, str) and _PG_IDENTIFIER.fullmatch(value):
+        return value
+    return "redacted"
+
+
+def _safe_pg_primary_message(message: object, sqlstate: str) -> str:
+    """Log redacted schema errors; omit primary text that could contain row values."""
+    if not isinstance(message, str) or not message:
+        return "unavailable"
+    if sqlstate not in _SAFE_SCHEMA_SQLSTATES:
+        # Other error classes can include row or input values in primary text.
+        return "omitted_for_privacy"
+
+    safe_message = _PG_QUOTED_VALUE.sub("[redacted]", message)
+    safe_message = re.sub(
+        r"(?i)\b(?:postgres(?:ql)?(?:\+\w+)?|postgresql)://[^\s]+",
+        "[redacted-db-url]",
+        safe_message,
+    )
+    safe_message = re.sub(
+        r"(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|token|api[_-]?key|database[_-]?url|authorization)[A-Za-z0-9_.-]*)\s*[=:]\s*[^\s,;]+",
+        r"\1=[redacted]",
+        safe_message,
+    )
+    safe_message = re.sub(
+        r"(?i)\bbearer\s+\S+", "Bearer [redacted]", safe_message
+    )
+    safe_message = re.sub(
+        r"\b(?:sk-or-v1|sk)-[A-Za-z0-9_-]{8,}\b",
+        "[redacted-key]",
+        safe_message,
+    )
+    safe_message = re.sub(
+        r"(?i)(\bkey\s+\([^)]*\)\s*=\s*)\([^)]*\)",
+        r"\1[redacted]",
+        safe_message,
+    )
+    safe_message = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", safe_message)
+    return safe_message.strip()[:240] or "unavailable"
+
+
+def _postgres_diagnostics(error: SQLAlchemyError) -> dict[str, str]:
+    """Extract bounded PostgreSQL diagnostics without SQL or bound parameters."""
+    original = getattr(error, "orig", None)
+    sqlstate_value = getattr(original, "sqlstate", None) or getattr(
+        original, "pgcode", None
+    )
+    sqlstate = (
+        sqlstate_value
+        if isinstance(sqlstate_value, str)
+        and re.fullmatch(r"[0-9A-Z]{5}", sqlstate_value)
+        else "unavailable"
+    )
+    diagnostic = getattr(original, "diag", None)
+
+    return {
+        "driver_exception_type": _safe_pg_identifier(
+            type(original).__name__ if original is not None else None
+        ),
+        "sqlstate": sqlstate,
+        "postgres_primary": _safe_pg_primary_message(
+            getattr(diagnostic, "message_primary", None), sqlstate
+        ),
+        "schema_name": _safe_pg_identifier(
+            getattr(diagnostic, "schema_name", None)
+        ),
+        "table_name": _safe_pg_identifier(getattr(diagnostic, "table_name", None)),
+        "column_name": _safe_pg_identifier(
+            getattr(diagnostic, "column_name", None)
+        ),
+        "constraint_name": _safe_pg_identifier(
+            getattr(diagnostic, "constraint_name", None)
+        ),
+    }
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -142,8 +234,51 @@ def read_ready():
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
-    except SQLAlchemyError:
+            inspector = sqlalchemy_inspect(connection)
+            existing_tables = set(inspector.get_table_names())
+            missing_schema_items = []
+            for table in Base.metadata.sorted_tables:
+                if table.name not in existing_tables:
+                    missing_schema_items.append(f"{table.name}.<table>")
+                    continue
+                existing_columns = {
+                    column["name"]
+                    for column in inspector.get_columns(table.name)
+                }
+                missing_schema_items.extend(
+                    f"{table.name}.{column.name}"
+                    for column in table.columns
+                    if column.name not in existing_columns
+                )
+    except SQLAlchemyError as error:
+        diagnostics = _postgres_diagnostics(error)
+        stack_trace = "".join(traceback.format_tb(error.__traceback__)).rstrip()
+        logger.error(
+            "Database readiness check failed operation_stage=readiness_check "
+            "exception_type=%s driver_exception_type=%s sqlstate=%s "
+            "postgres_primary=%s schema_name=%s table_name=%s column_name=%s "
+            "constraint_name=%s traceback=%s",
+            type(error).__name__,
+            diagnostics["driver_exception_type"],
+            diagnostics["sqlstate"],
+            diagnostics["postgres_primary"],
+            diagnostics["schema_name"],
+            diagnostics["table_name"],
+            diagnostics["column_name"],
+            diagnostics["constraint_name"],
+            stack_trace,
+        )
         raise HTTPException(status_code=503, detail="Database is unavailable.") from None
+    if missing_schema_items:
+        logger.error(
+            "Database readiness check failed operation_stage=schema_readiness "
+            "missing_schema_items=%s",
+            ",".join(missing_schema_items),
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Database schema is not up to date.",
+        )
     return {"status": "ready"}
 
 
@@ -239,14 +374,23 @@ def upload_document(
         persistence_stage = "document_refresh"
         db.refresh(document)
     except SQLAlchemyError as error:
-        # SQLAlchemy exceptions can include SQL parameters. Log stack frames,
-        # exception type, and operation stage without formatting the exception
-        # value or request/document data.
+        # SQLAlchemy exceptions can include SQL parameters. Log only sanitized
+        # driver diagnostics and stack frames, never the exception value/SQL.
         stack_trace = "".join(traceback.format_tb(error.__traceback__)).rstrip()
+        diagnostics = _postgres_diagnostics(error)
         logger.error(
-            "PDF upload persistence failed operation_stage=%s exception_type=%s traceback=%s",
+            "PDF upload persistence failed operation_stage=%s exception_type=%s "
+            "driver_exception_type=%s sqlstate=%s postgres_primary=%s "
+            "schema_name=%s table_name=%s column_name=%s constraint_name=%s traceback=%s",
             persistence_stage,
             type(error).__name__,
+            diagnostics["driver_exception_type"],
+            diagnostics["sqlstate"],
+            diagnostics["postgres_primary"],
+            diagnostics["schema_name"],
+            diagnostics["table_name"],
+            diagnostics["column_name"],
+            diagnostics["constraint_name"],
             stack_trace,
         )
         db.rollback()
