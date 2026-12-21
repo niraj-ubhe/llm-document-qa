@@ -13,7 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.config import OPENROUTER_API_KEY, OPENROUTER_EMBEDDING_MODEL, OPENROUTER_RERANK_MODEL
+from app.config import CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_EMBEDDING_MODEL, OPENROUTER_API_KEY, OPENROUTER_RERANK_MODEL
 from app.services.chunking import chunk_text
 from app.services.embeddings import embed_texts
 from app.services.evaluation import retrieval_metrics
@@ -105,18 +105,19 @@ def recall_summary(cases: list[dict], rankings: dict[str, list[str]]) -> dict:
 
 
 def evaluate_live(dataset: dict) -> dict:
+    if not CLOUDFLARE_ACCOUNT_ID:
+        raise RuntimeError("CLOUDFLARE_ACCOUNT_ID is not configured.")
     if not OPENROUTER_API_KEY:
-        raise RuntimeError("OPENROUTER_API_KEY is not configured.")
+        raise RuntimeError("OPENROUTER_API_KEY is required for reranking.")
 
     chunks = build_corpus(dataset)
     cases = dataset["cases"]
-    inputs = [chunk.text for chunk in chunks] + [case["question"] for case in cases]
-    vectors = embed_texts(inputs)
-    if len(vectors) != len(inputs):
-        raise RuntimeError("Embedding count did not match corpus and query inputs.")
-    for chunk, vector in zip(chunks, vectors[: len(chunks)]):
+    document_vectors = embed_texts([chunk.text for chunk in chunks])
+    query_vectors = embed_texts([case["question"] for case in cases], input_type="query")
+    if len(document_vectors) != len(chunks) or len(query_vectors) != len(cases):
+        raise RuntimeError("Embedding count did not match corpus or query inputs.")
+    for chunk, vector in zip(chunks, document_vectors):
         chunk.embedding = vector
-    query_vectors = vectors[len(chunks) :]
 
     before: dict[str, list[str]] = {}
     after: dict[str, list[str]] = {}
@@ -152,7 +153,7 @@ def evaluate_live(dataset: dict) -> dict:
             "chunk_count": len(chunks),
         },
         "models": {
-            "embedding": OPENROUTER_EMBEDDING_MODEL,
+            "embedding": CLOUDFLARE_EMBEDDING_MODEL,
             "reranker": OPENROUTER_RERANK_MODEL,
         },
         "provider_calls": {

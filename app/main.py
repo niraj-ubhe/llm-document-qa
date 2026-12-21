@@ -343,7 +343,7 @@ def upload_document(
     except ProviderError as error:
         raise HTTPException(
             status_code=503,
-            detail="Could not generate document embeddings. Check OpenRouter configuration and retry.",
+            detail="Could not generate document embeddings. Check Cloudflare Workers AI configuration and retry.",
         ) from error
 
     document = Document(
@@ -545,7 +545,7 @@ def embed_missing_document_chunks(
     except ProviderError as error:
         raise HTTPException(
             status_code=503,
-            detail="Could not generate missing embeddings. Check OpenRouter configuration and retry.",
+            detail="Could not generate missing embeddings. Check Cloudflare Workers AI configuration and retry.",
         ) from error
 
     try:
@@ -584,11 +584,11 @@ def _retrieve_results(
         return []
 
     try:
-        query_embedding = embed_texts([query])[0]
+        query_embedding = embed_texts([query], input_type="query")[0]
     except ProviderError as error:
         raise HTTPException(
             status_code=503,
-            detail="Could not generate a search embedding. Check OpenRouter configuration and retry.",
+            detail="Could not generate a search embedding. Check Cloudflare Workers AI configuration and retry.",
         ) from error
 
     candidates = rank_candidates(chunks, query_embedding, SEARCH_CANDIDATE_LIMIT)

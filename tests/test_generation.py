@@ -35,7 +35,8 @@ def add_chunk(sessions, text: str) -> tuple[int, int]:
 def test_generation_configuration_is_separate_from_retrieval_models():
     assert config.GENERATION_MODEL == "nvidia/nemotron-3-ultra-550b-a55b:free"
     assert config.GENERATION_TIMEOUT_SECONDS == 90
-    assert config.OPENROUTER_EMBEDDING_MODEL == "nvidia/nemotron-3.5-embed-1b:free"
+    assert config.CLOUDFLARE_EMBEDDING_MODEL == "@cf/google/embeddinggemma-2"
+    assert config.EMBEDDING_DIMENSIONS == 768
     assert config.OPENROUTER_RERANK_MODEL == "nvidia/nemotron-3.5-rerank-8b:free"
 
 
@@ -199,7 +200,7 @@ def test_ask_returns_actual_sources_and_only_selected_context(api_client, monkey
     monkeypatch.setattr(
         main_module,
         "embed_texts",
-        lambda values: embed_calls.append(values) or [vector(1.0)],
+        lambda values, **_kwargs: embed_calls.append(values) or [vector(1.0)],
     )
     monkeypatch.setattr(
         main_module,
@@ -263,7 +264,7 @@ def test_ask_returns_not_found_answer_when_context_does_not_answer_question(
 ):
     client, sessions, _ = api_client
     add_chunk(sessions, "The policy provides 15 days of annual leave.")
-    monkeypatch.setattr(main_module, "embed_texts", lambda _texts: [vector(1.0)])
+    monkeypatch.setattr(main_module, "embed_texts", lambda _texts, **_kwargs: [vector(1.0)])
     monkeypatch.setattr(
         main_module,
         "rerank_candidates",
@@ -295,7 +296,7 @@ def test_ask_returns_not_found_answer_when_context_does_not_answer_question(
 def test_ask_returns_429_after_generation_retries_are_exhausted(api_client, monkeypatch):
     client, sessions, _ = api_client
     add_chunk(sessions, "Remote work is permitted on Fridays.")
-    monkeypatch.setattr(main_module, "embed_texts", lambda _texts: [vector(1.0)])
+    monkeypatch.setattr(main_module, "embed_texts", lambda _texts, **_kwargs: [vector(1.0)])
     monkeypatch.setattr(
         main_module,
         "rerank_candidates",
@@ -340,7 +341,7 @@ def test_ask_returns_safe_error_for_provider_failures(
 ):
     client, sessions, _ = api_client
     add_chunk(sessions, "Remote work is permitted on Fridays.")
-    monkeypatch.setattr(main_module, "embed_texts", lambda _texts: [vector(1.0)])
+    monkeypatch.setattr(main_module, "embed_texts", lambda _texts, **_kwargs: [vector(1.0)])
     monkeypatch.setattr(
         main_module,
         "rerank_candidates",

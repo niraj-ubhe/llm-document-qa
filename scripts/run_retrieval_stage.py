@@ -12,7 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.config import (
-    OPENROUTER_EMBEDDING_MODEL,
+    CLOUDFLARE_EMBEDDING_MODEL,
     OPENROUTER_RERANK_MODEL,
     SEARCH_CANDIDATE_LIMIT,
 )
@@ -81,7 +81,7 @@ def run_live(question: str, top_k: int = 5) -> dict:
                 "message": "No stored document chunks with embeddings were found.",
                 "results": [],
             }
-        query_embedding = embed_texts([question])[0]
+        query_embedding = embed_texts([question], input_type="query")[0]
         candidates = rank_candidates(chunks, query_embedding, SEARCH_CANDIDATE_LIMIT)
         ranked = rerank_candidates(question, candidates, top_k) if candidates else []
         results = [
@@ -101,8 +101,8 @@ def run_live(question: str, top_k: int = 5) -> dict:
     return {
         "mode": "live",
         "database_required": True,
-        "openrouter_requests": {"embedding": 1, "reranking": int(bool(candidates))},
-        "embedding_model": OPENROUTER_EMBEDDING_MODEL,
+        "provider_requests": {"cloudflare_embedding": 1, "openrouter_reranking": int(bool(candidates))},
+        "embedding_model": CLOUDFLARE_EMBEDDING_MODEL,
         "reranker_model": OPENROUTER_RERANK_MODEL,
         "generation_called": False,
         "question": question,

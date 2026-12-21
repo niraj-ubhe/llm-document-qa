@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.config import GENERATION_MODEL, OPENROUTER_EMBEDDING_MODEL, OPENROUTER_RERANK_MODEL
+from app.config import CLOUDFLARE_EMBEDDING_MODEL, GENERATION_MODEL, OPENROUTER_RERANK_MODEL
 from app.services import embeddings, generation, reranking
 from app.services.openrouter import ProviderError
 
@@ -15,7 +15,7 @@ from app.services.openrouter import ProviderError
             embeddings,
             lambda: embeddings.embed_texts(["sensitive document text"]),
             "embedding",
-            OPENROUTER_EMBEDDING_MODEL,
+            CLOUDFLARE_EMBEDDING_MODEL,
         ),
         (
             reranking,
@@ -43,14 +43,22 @@ def test_provider_failure_logs_pipeline_stage_and_model_without_content(
             "sensitive document text", category="rate_limited", status_code=429
         )
 
-    monkeypatch.setattr(service, "post_openrouter", fail_request)
-    caplog.set_level(logging.ERROR, logger="app.services.openrouter")
+    if service is embeddings:
+        monkeypatch.setattr(service, "_embed_batch", fail_request)
+        logger_name = "app.services.embeddings"
+    else:
+        monkeypatch.setattr(service, "post_openrouter", fail_request)
+        logger_name = "app.services.openrouter"
+    caplog.set_level(logging.ERROR, logger=logger_name)
 
     with pytest.raises(ProviderError):
         call()
 
     diagnostic = "\n".join(record.getMessage() for record in caplog.records)
-    assert f"stage={stage}" in diagnostic
+    if stage == "embedding":
+        assert "provider=cloudflare" in diagnostic
+    else:
+        assert f"stage={stage}" in diagnostic
     assert f"model={model}" in diagnostic
     assert "category=rate_limited" in diagnostic
     assert "status_code=429" in diagnostic

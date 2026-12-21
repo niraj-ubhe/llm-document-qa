@@ -13,39 +13,42 @@ from app.services.openrouter import ProviderError
 from app.services.retrieval import cosine_similarity, rank_candidates
 
 
-def vector(first: float, dimension: int = 2048) -> list[float]:
+def vector(first: float, dimension: int = 768) -> list[float]:
     return [first] + [0.0] * (dimension - 1)
 
 
 def test_embedding_model_configuration_and_dimensions():
-    assert config.OPENROUTER_EMBEDDING_MODEL == "nvidia/nemotron-3.5-embed-1b:free"
-    assert config.EMBEDDING_DIMENSIONS == 2048
+    assert config.CLOUDFLARE_EMBEDDING_MODEL == "@cf/google/embeddinggemma-2"
+    assert config.EMBEDDING_DIMENSIONS == 768
     assert config.OPENROUTER_RERANK_MODEL == "nvidia/nemotron-3.5-rerank-8b:free"
 
 
 def test_embedding_request_and_indexed_response(monkeypatch):
     captured = {}
 
-    def fake_post(path, payload):
-        captured.update(path=path, payload=payload)
-        return {
-            "data": [
-                {"index": 1, "embedding": vector(0.0, 2048)},
-                {"index": 0, "embedding": vector(1.0, 2048)},
-            ]
-        }
+    def fake_post(url, *, headers, json, timeout):
+        captured.update(url=url, headers=headers, payload=json, timeout=timeout)
+        request = httpx.Request("POST", url)
+        return httpx.Response(200, json={"data": [
+            {"index": 1, "embedding": vector(0.0)},
+            {"index": 0, "embedding": vector(1.0)},
+        ]}, request=request)
 
-    monkeypatch.setattr(embeddings, "post_openrouter", fake_post)
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_ACCOUNT_ID", "account")
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_API_TOKEN", "test-token")
+    monkeypatch.setattr(embeddings.httpx, "post", fake_post)
 
     result = embeddings.embed_texts(["first", "second"])
 
-    assert captured["path"] == "/embeddings"
-    assert captured["payload"]["input"] == ["first", "second"]
+    assert captured["url"] == "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/embeddings"
+    assert captured["payload"] == {"model": "@cf/google/embeddinggemma-2", "input": [
+        "title: none | text: first", "title: none | text: second"]}
+    assert captured["headers"]["Authorization"] == "Bearer test-token"
     assert result[0][0] == 1.0
     assert result[1][0] == 0.0
 
 
-def test_embedding_http_request_matches_openrouter_contract(monkeypatch):
+def test_embedding_query_uses_query_prefix_and_cloudflare_contract(monkeypatch):
     captured = {}
 
     def fake_post(url, *, headers, json, timeout):
@@ -57,26 +60,27 @@ def test_embedding_http_request_matches_openrouter_contract(monkeypatch):
             request=request,
         )
 
-    monkeypatch.setattr(openrouter, "OPENROUTER_API_KEY", "test-api-key")
-    monkeypatch.setattr(openrouter.httpx, "post", fake_post)
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_ACCOUNT_ID", "account")
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_API_TOKEN", "test-api-key")
+    monkeypatch.setattr(embeddings.httpx, "post", fake_post)
 
-    embeddings.embed_texts(["sample document text"])
+    embeddings.embed_texts(["sample question"], input_type="query")
 
-    assert captured["url"] == "https://openrouter.ai/api/v1/embeddings"
+    assert captured["url"] == "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/embeddings"
     assert captured["headers"] == {
         "Authorization": "Bearer test-api-key",
         "Content-Type": "application/json",
     }
     assert captured["json"] == {
-        "model": "nvidia/nemotron-3.5-embed-1b:free",
-        "input": ["sample document text"],
+        "model": "@cf/google/embeddinggemma-2",
+        "input": ["task: search result | query: sample question"],
     }
     assert captured["timeout"] == 30
 
 
 @pytest.mark.parametrize(
     "bad_vector",
-    [[], [math.nan] * 2048, [math.inf] * 2048, ["bad"] * 2048],
+    [[], [math.nan] * 768, [math.inf] * 768, ["bad"] * 768],
 )
 def test_embedding_vector_validation_rejects_invalid_values(bad_vector):
     with pytest.raises(ProviderError):
@@ -230,7 +234,7 @@ def test_malformed_embedding_dimension_is_logged(caplog):
     with pytest.raises(ProviderError) as error:
         embeddings.validate_embedding([1.0, 2.0])
     assert error.value.category == "malformed_embedding"
-    assert "expected 2048, received 2" in caplog.text
+    assert "expected 768, received 2" in str(error.value)
 
 
 def test_cosine_similarity_and_candidate_order():
@@ -351,7 +355,7 @@ def test_search_returns_separate_similarity_and_rerank_scores(api_client, monkey
         session.commit()
         chunk_id = chunk.id
 
-    monkeypatch.setattr(main_module, "embed_texts", lambda _texts: [vector(1)])
+    monkeypatch.setattr(main_module, "embed_texts", lambda _texts, **_kwargs: [vector(1)])
     monkeypatch.setattr(
         main_module,
         "rerank_candidates",

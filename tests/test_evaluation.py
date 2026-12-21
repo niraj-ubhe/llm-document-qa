@@ -336,7 +336,7 @@ def test_handbook_search_and_ask_attribute_the_retrieved_chunk(
         document_id = document.id
         session.commit()
 
-    monkeypatch.setattr(main_module, "embed_texts", lambda _texts: [case["fixed_query_vector"]])
+    monkeypatch.setattr(main_module, "embed_texts", lambda _texts, **_kwargs: [case["fixed_query_vector"]])
     monkeypatch.setattr(
         main_module,
         "rerank_candidates",
@@ -396,7 +396,7 @@ def test_missing_information_fixture_uses_abstention_instruction(
         )
         session.commit()
 
-    monkeypatch.setattr(main_module, "embed_texts", lambda _texts: [case["fixed_query_vector"]])
+    monkeypatch.setattr(main_module, "embed_texts", lambda _texts, **_kwargs: [case["fixed_query_vector"]])
     monkeypatch.setattr(
         main_module,
         "rerank_candidates",

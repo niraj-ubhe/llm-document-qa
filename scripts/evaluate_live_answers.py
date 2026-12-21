@@ -15,7 +15,8 @@ from app.config import (
     GENERATION_CONTEXT_CHUNK_LIMIT,
     GENERATION_MODEL,
     MAX_RERANK_DOCUMENT_CHARS,
-    OPENROUTER_EMBEDDING_MODEL,
+    CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_EMBEDDING_MODEL,
     OPENROUTER_API_KEY,
     OPENROUTER_RERANK_MODEL,
     SEARCH_CANDIDATE_LIMIT,
@@ -34,6 +35,8 @@ from scripts.evaluate_live_retrieval import build_corpus, load_dataset
 
 
 def evaluate_live_answers(dataset: dict) -> dict:
+    if not CLOUDFLARE_ACCOUNT_ID:
+        raise RuntimeError("CLOUDFLARE_ACCOUNT_ID is not configured.")
     if not OPENROUTER_API_KEY:
         raise RuntimeError("OPENROUTER_API_KEY is not configured.")
 
@@ -48,11 +51,11 @@ def evaluate_live_answers(dataset: dict) -> dict:
 
     chunks = build_corpus(dataset)
     cases = dataset["cases"]
-    embedding_inputs = [chunk.text for chunk in chunks] + [case["question"] for case in cases]
-    vectors = embed_texts(embedding_inputs)
-    if len(vectors) != len(embedding_inputs):
-        raise RuntimeError("Embedding count did not match corpus and query inputs.")
-    for chunk, vector in zip(chunks, vectors[: len(chunks)]):
+    document_vectors = embed_texts([chunk.text for chunk in chunks])
+    query_vectors = embed_texts([case["question"] for case in cases], input_type="query")
+    if len(document_vectors) != len(chunks) or len(query_vectors) != len(cases):
+        raise RuntimeError("Embedding count did not match corpus or query inputs.")
+    for chunk, vector in zip(chunks, document_vectors):
         chunk.embedding = vector
 
     retrieved_by_id: dict[str, list[str]] = {}
@@ -61,7 +64,7 @@ def evaluate_live_answers(dataset: dict) -> dict:
     reranking_requests = 0
     generation_requests = 0
     stages_started = perf_counter()
-    for case, query_vector in zip(cases, vectors[len(chunks) :]):
+    for case, query_vector in zip(cases, query_vectors):
         candidates = rank_candidates(chunks, query_vector, SEARCH_CANDIDATE_LIMIT)
         if candidates:
             reranked = rerank_candidates(
@@ -115,7 +118,7 @@ def evaluate_live_answers(dataset: dict) -> dict:
         "dataset_version": dataset["version"],
         "evaluation_mode": "live OpenRouter embeddings, reranking, and generation; no database, mocks, or cached responses",
         "models": {
-            "embedding": OPENROUTER_EMBEDDING_MODEL,
+            "embedding": CLOUDFLARE_EMBEDDING_MODEL,
             "reranker": OPENROUTER_RERANK_MODEL,
             "generation": GENERATION_MODEL,
         },

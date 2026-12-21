@@ -39,9 +39,9 @@ def _read_optional_boolean_setting(name: str) -> bool | None:
 CHUNK_SIZE = _read_integer_setting("CHUNK_SIZE", 1000)
 CHUNK_OVERLAP = _read_integer_setting("CHUNK_OVERLAP", 200)
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
-OPENROUTER_EMBEDDING_MODEL = os.getenv(
-    "OPENROUTER_EMBEDDING_MODEL", "nvidia/nemotron-3.5-embed-1b:free"
-)
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
+CLOUDFLARE_EMBEDDING_MODEL = "@cf/google/embeddinggemma-2"
 OPENROUTER_RERANK_MODEL = os.getenv(
     "OPENROUTER_RERANK_MODEL", "nvidia/nemotron-3.5-rerank-8b:free"
 )
@@ -55,7 +55,7 @@ GENERATION_ALLOW_FALLBACKS = _read_optional_boolean_setting(
 )
 OPENROUTER_TIMEOUT_SECONDS = float(os.getenv("OPENROUTER_TIMEOUT_SECONDS", "30"))
 GENERATION_TIMEOUT_SECONDS = float(os.getenv("GENERATION_TIMEOUT_SECONDS", "90"))
-EMBEDDING_DIMENSIONS = _read_integer_setting("EMBEDDING_DIMENSIONS", 2048)
+EMBEDDING_DIMENSIONS = _read_integer_setting("EMBEDDING_DIMENSIONS", 768)
 SEARCH_CANDIDATE_LIMIT = _read_integer_setting("SEARCH_CANDIDATE_LIMIT", 20)
 MAX_RERANK_DOCUMENT_CHARS = _read_integer_setting("MAX_RERANK_DOCUMENT_CHARS", 6000)
 GENERATION_CONTEXT_CHUNK_LIMIT = _read_integer_setting(

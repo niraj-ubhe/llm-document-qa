@@ -14,14 +14,14 @@ def test_embedding_stage_calls_only_embedding_service(monkeypatch):
     monkeypatch.setattr(
         run_embedding_stage,
         "embed_texts",
-        lambda values: calls.append(values) or [[0.25] * 2048],
+        lambda values, **_kwargs: calls.append(values) or [[0.25] * 768],
     )
 
     result = run_embedding_stage.run_embedding("hello")
 
     assert calls == [["hello"]]
     assert result["stage"] == "embedding"
-    assert result["dimensions"] == 2048
+    assert result["dimensions"] == 768
     assert result["valid_dimension_and_numeric_values"] is True
 
 
@@ -123,7 +123,7 @@ def test_live_retrieval_uses_embedding_and_reranking_without_generation(monkeypa
     monkeypatch.setattr(
         run_retrieval_stage,
         "embed_texts",
-        lambda texts: embedding_calls.append(texts) or [[1.0, 0.0]],
+        lambda texts, **_kwargs: embedding_calls.append(texts) or [[1.0, 0.0]],
     )
     monkeypatch.setattr(
         run_retrieval_stage,
@@ -142,7 +142,7 @@ def test_live_retrieval_uses_embedding_and_reranking_without_generation(monkeypa
     assert embedding_calls == [["remote work?"]]
     assert rerank_calls == [("remote work?", 1, 2)]
     assert result["mode"] == "live"
-    assert result["openrouter_requests"] == {"embedding": 1, "reranking": 1}
+    assert result["provider_requests"] == {"cloudflare_embedding": 1, "openrouter_reranking": 1}
     assert result["generation_called"] is False
     assert result["results"][0]["chunk_id"] == 7
 
