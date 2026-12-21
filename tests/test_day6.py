@@ -74,6 +74,31 @@ def test_embedding_native_rest_result_envelope_preserves_multiple_inputs(monkeyp
     assert all(len(item) == 768 for item in result)
 
 
+def test_embedding_native_rest_result_indexed_objects_with_eleven_inputs(monkeypatch):
+    items = [
+        {"object": "embedding", "index": index, "embedding": vector(float(index))}
+        for index in reversed(range(11))
+    ]
+
+    def fake_post(url, **_kwargs):
+        request = httpx.Request("POST", url)
+        return httpx.Response(
+            200,
+            json={"success": True, "result": {"shape": [11, 768], "data": items}},
+            request=request,
+        )
+
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_ACCOUNT_ID", "account")
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_API_TOKEN", "test-token")
+    monkeypatch.setattr(embeddings.httpx, "post", fake_post)
+
+    result = embeddings.embed_texts([f"text {index}" for index in range(11)])
+
+    assert len(result) == 11
+    assert [item[0] for item in result] == [float(index) for index in range(11)]
+    assert all(len(item) == 768 for item in result)
+
+
 def test_embedding_query_uses_query_prefix_and_cloudflare_contract(monkeypatch):
     captured = {}
 

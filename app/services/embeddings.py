@@ -113,16 +113,40 @@ def _reject_embedding_response(body: object, reason: str) -> ProviderError:
 
 def _parse_embedding_response(body: object, expected_count: int) -> list[list[float]]:
     """Parse documented Workers AI REST and model-specific response shapes."""
+
+    def parse_indexed_items(data: list[object], response_format: str) -> list[list[float]]:
+        ordered_vectors: list[list[float] | None] = [None] * expected_count
+        for item in data:
+            if not isinstance(item, dict):
+                raise _reject_embedding_response(body, f"{response_format}_item_type")
+            index = item.get("index")
+            if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < expected_count:
+                raise _reject_embedding_response(body, f"{response_format}_index_invalid")
+            if ordered_vectors[index] is not None:
+                raise _reject_embedding_response(body, f"{response_format}_index_duplicate")
+            try:
+                ordered_vectors[index] = validate_embedding(item.get("embedding"))
+            except ProviderError as error:
+                raise _reject_embedding_response(
+                    body, f"{response_format}_vector_validation:{error}"
+                ) from None
+        if any(vector is None for vector in ordered_vectors):
+            raise _reject_embedding_response(body, f"{response_format}_index_missing")
+        return [vector for vector in ordered_vectors if vector is not None]
+
     result = body.get("result") if isinstance(body, dict) else None
     if isinstance(result, dict):
         # The account REST API reference documents this envelope with
-        # result.data as an array of vector rows and optional result.shape.
+        # result.data as vector rows. Some native responses use indexed
+        # embedding objects here, while others return bare vector rows.
         data = result.get("data")
         if not isinstance(data, list) or len(data) != expected_count:
             raise _reject_embedding_response(body, "rest_result_data_count_or_type")
         shape = result.get("shape")
         if shape is not None and shape != [expected_count, EMBEDDING_DIMENSIONS]:
             raise _reject_embedding_response(body, "rest_result_shape_mismatch")
+        if any(isinstance(item, dict) for item in data):
+            return parse_indexed_items(data, "rest_result")
         try:
             return [validate_embedding(vector) for vector in data]
         except ProviderError as error:
@@ -133,24 +157,7 @@ def _parse_embedding_response(body: object, expected_count: int) -> list[list[fl
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, list) or len(data) != expected_count:
         raise _reject_embedding_response(body, "indexed_data_count_or_type")
-
-    ordered_vectors: list[list[float] | None] = [None] * expected_count
-    for item in data:
-        if not isinstance(item, dict):
-            raise _reject_embedding_response(body, "indexed_data_item_type")
-        index = item.get("index")
-        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < expected_count:
-            raise _reject_embedding_response(body, "indexed_data_index_invalid")
-        if ordered_vectors[index] is not None:
-            raise _reject_embedding_response(body, "indexed_data_index_duplicate")
-        try:
-            ordered_vectors[index] = validate_embedding(item.get("embedding"))
-        except ProviderError as error:
-            raise _reject_embedding_response(body, f"indexed_data_vector_validation:{error}") from None
-
-    if any(vector is None for vector in ordered_vectors):
-        raise _reject_embedding_response(body, "indexed_data_index_missing")
-    return [vector for vector in ordered_vectors if vector is not None]
+    return parse_indexed_items(data, "indexed_data")
 
 
 def _embed_batch(texts: list[str], input_type: EmbeddingInputType) -> list[list[float]]:
