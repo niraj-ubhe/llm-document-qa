@@ -23,14 +23,15 @@ def test_embedding_model_configuration_and_dimensions():
     assert config.OPENROUTER_RERANK_MODEL == "nvidia/nemotron-3.5-rerank-8b:free"
 
 
-def test_embedding_request_and_indexed_response(monkeypatch):
-    captured = []
+def test_embedding_native_batch_request_preserves_response_order(monkeypatch):
+    captured = {}
 
     def fake_post(url, *, headers, json, timeout):
-        captured.append((url, headers, json, timeout))
+        captured.update(url=url, headers=headers, payload=json, timeout=timeout)
         request = httpx.Request("POST", url)
-        value = 1.0 if json["input"].endswith("first") else 0.0
-        return httpx.Response(200, json={"data": [{"index": 0, "embedding": vector(value)}]}, request=request)
+        return httpx.Response(200, json={"success": True, "result": {
+            "shape": [2, 768], "data": [vector(1.0), vector(0.0)]
+        }}, request=request)
 
     monkeypatch.setattr(embeddings, "CLOUDFLARE_ACCOUNT_ID", "account")
     monkeypatch.setattr(embeddings, "CLOUDFLARE_API_TOKEN", "test-token")
@@ -38,13 +39,11 @@ def test_embedding_request_and_indexed_response(monkeypatch):
 
     result = embeddings.embed_texts(["first", "second"])
 
-    assert len(captured) == 2
-    assert [request[2]["input"] for request in captured] == [
+    assert captured["url"] == "https://api.cloudflare.com/client/v4/accounts/account/ai/run/@cf/google/embeddinggemma-2"
+    assert captured["payload"] == {"input": [
         "title: none | text: first", "title: none | text: second"
-    ]
-    assert all(request[0] == "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/embeddings" for request in captured)
-    assert all(request[2]["model"] == "@cf/google/embeddinggemma-2" for request in captured)
-    assert all(request[1]["Authorization"] == "Bearer test-token" for request in captured)
+    ]}
+    assert captured["headers"]["Authorization"] == "Bearer test-token"
     assert result[0][0] == 1.0
     assert result[1][0] == 0.0
 
@@ -57,7 +56,7 @@ def test_embedding_query_uses_query_prefix_and_cloudflare_contract(monkeypatch):
         request = httpx.Request("POST", url)
         return httpx.Response(
             200,
-            json={"data": [{"index": 0, "embedding": vector(1.0)}]},
+            json={"success": True, "result": {"shape": [1, 768], "data": [vector(1.0)]}},
             request=request,
         )
 
@@ -67,14 +66,13 @@ def test_embedding_query_uses_query_prefix_and_cloudflare_contract(monkeypatch):
 
     embeddings.embed_texts(["sample question"], input_type="query")
 
-    assert captured["url"] == "https://api.cloudflare.com/client/v4/accounts/account/ai/v1/embeddings"
+    assert captured["url"] == "https://api.cloudflare.com/client/v4/accounts/account/ai/run/@cf/google/embeddinggemma-2"
     assert captured["headers"] == {
         "Authorization": "Bearer test-api-key",
         "Content-Type": "application/json",
     }
     assert captured["json"] == {
-        "model": "@cf/google/embeddinggemma-2",
-        "input": "task: search result | query: sample question",
+        "input": ["task: search result | query: sample question"],
     }
     assert captured["timeout"] == 30
 

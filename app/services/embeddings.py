@@ -77,16 +77,16 @@ def _cloudflare_error_details(response: httpx.Response, submitted: list[str]) ->
     return code, (safe[:200] or "No provider message supplied.")
 
 
-def _embed_one(text: str, input_type: EmbeddingInputType) -> list[float]:
+def _embed_batch(texts: list[str], input_type: EmbeddingInputType) -> list[list[float]]:
     if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
         raise ProviderError("Cloudflare Workers AI credentials are not configured.", category="configuration_error")
-    url = f"{BASE_URL}/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/embeddings"
-    prepared_input = _prepare_input(text, input_type)
+    url = f"{BASE_URL}/{CLOUDFLARE_ACCOUNT_ID}/ai/run/{CLOUDFLARE_EMBEDDING_MODEL}"
+    prepared_inputs = [_prepare_input(text, input_type) for text in texts]
     try:
         response = httpx.post(
             url,
             headers={"Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}", "Content-Type": "application/json"},
-            json={"model": CLOUDFLARE_EMBEDDING_MODEL, "input": prepared_input},
+            json={"input": prepared_inputs},
             timeout=OPENROUTER_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
@@ -94,7 +94,7 @@ def _embed_one(text: str, input_type: EmbeddingInputType) -> list[float]:
     except httpx.TimeoutException as error:
         raise ProviderError(f"Cloudflare embedding request timed out ({type(error).__name__}).", category="timeout") from None
     except httpx.HTTPStatusError as error:
-        error_code, safe_message = _cloudflare_error_details(error.response, [text, prepared_input])
+        error_code, safe_message = _cloudflare_error_details(error.response, [*texts, *prepared_inputs])
         logger.warning("Cloudflare embeddings HTTP error status_code=%s provider_code=%s message=%s", error.response.status_code, error_code, safe_message)
         raise ProviderError(f"Cloudflare embedding request failed with HTTP {error.response.status_code}.", category="http_error", status_code=error.response.status_code) from None
     except httpx.RequestError as error:
@@ -102,21 +102,23 @@ def _embed_one(text: str, input_type: EmbeddingInputType) -> list[float]:
     except ValueError:
         raise ProviderError("Cloudflare returned invalid embedding JSON.", category="malformed_response") from None
 
-    data = body.get("data") if isinstance(body, dict) else None
-    if not isinstance(data, list) or len(data) != 1:
-        raise ProviderError("Embedding response did not contain exactly one vector.", category="malformed_embedding")
-    item = data[0]
-    if not isinstance(item, dict) or item.get("index") != 0:
-        raise ProviderError("Embedding response contains a malformed item index.", category="malformed_embedding")
-    return validate_embedding(item.get("embedding"))
+    result = body.get("result") if isinstance(body, dict) else None
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, list) or len(data) != len(texts):
+        raise ProviderError("Embedding response item count did not match the submitted batch.", category="malformed_embedding")
+    shape = result.get("shape")
+    if shape is not None and shape != [len(texts), EMBEDDING_DIMENSIONS]:
+        raise ProviderError("Embedding response shape did not match the submitted batch and configured dimensions.", category="malformed_embedding")
+    # Native Workers AI returns vectors in request order as result.data rows.
+    return [validate_embedding(vector) for vector in data]
 
 
 def embed_texts(texts: list[str], *, input_type: EmbeddingInputType = "document") -> list[list[float]]:
     """Embed document chunks or search queries in ordered batches."""
     vectors = []
     try:
-        for text in texts:
-            vectors.append(_embed_one(text, input_type))
+        for start in range(0, len(texts), 32):
+            vectors.extend(_embed_batch(texts[start : start + 32], input_type))
         return vectors
     except ProviderError as error:
         logger.error("Embedding pipeline failed provider=cloudflare model=%s category=%s status_code=%s", CLOUDFLARE_EMBEDDING_MODEL, error.category, error.status_code or "n/a")
