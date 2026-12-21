@@ -86,7 +86,7 @@ def _embed_batch(texts: list[str], input_type: EmbeddingInputType) -> list[list[
         response = httpx.post(
             url,
             headers={"Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}", "Content-Type": "application/json"},
-            json={"input": prepared_inputs},
+            json={"input": prepared_inputs, "dimensions": EMBEDDING_DIMENSIONS},
             timeout=OPENROUTER_TIMEOUT_SECONDS,
         )
         response.raise_for_status()

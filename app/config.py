@@ -55,7 +55,9 @@ GENERATION_ALLOW_FALLBACKS = _read_optional_boolean_setting(
 )
 OPENROUTER_TIMEOUT_SECONDS = float(os.getenv("OPENROUTER_TIMEOUT_SECONDS", "30"))
 GENERATION_TIMEOUT_SECONDS = float(os.getenv("GENERATION_TIMEOUT_SECONDS", "90"))
-EMBEDDING_DIMENSIONS = _read_integer_setting("EMBEDDING_DIMENSIONS", 768)
+# EmbeddingGemma 2 defaults to 768 dimensions. Keep this fixed so stored
+# document vectors and query vectors cannot diverge through environment drift.
+EMBEDDING_DIMENSIONS = 768
 SEARCH_CANDIDATE_LIMIT = _read_integer_setting("SEARCH_CANDIDATE_LIMIT", 20)
 MAX_RERANK_DOCUMENT_CHARS = _read_integer_setting("MAX_RERANK_DOCUMENT_CHARS", 6000)
 GENERATION_CONTEXT_CHUNK_LIMIT = _read_integer_setting(

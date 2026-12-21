@@ -41,9 +41,10 @@ def test_embedding_native_batch_request_preserves_response_order(monkeypatch):
     result = embeddings.embed_texts(["first", "second"])
 
     assert captured["url"] == "https://api.cloudflare.com/client/v4/accounts/account/ai/run/@cf/google/embeddinggemma-2"
-    assert captured["payload"] == {"input": [
-        "title: none | text: first", "title: none | text: second"
-    ]}
+    assert captured["payload"] == {
+        "input": ["title: none | text: first", "title: none | text: second"],
+        "dimensions": 768,
+    }
     assert captured["headers"]["Authorization"] == "Bearer test-token"
     assert result[0][0] == 1.0
     assert result[1][0] == 0.0
@@ -76,6 +77,7 @@ def test_embedding_query_uses_query_prefix_and_cloudflare_contract(monkeypatch):
     }
     assert captured["json"] == {
         "input": ["task: search result | query: sample question"],
+        "dimensions": 768,
     }
     assert captured["timeout"] == 30
 
