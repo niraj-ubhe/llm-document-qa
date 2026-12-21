@@ -102,15 +102,26 @@ def _embed_batch(texts: list[str], input_type: EmbeddingInputType) -> list[list[
     except ValueError:
         raise ProviderError("Cloudflare returned invalid embedding JSON.", category="malformed_response") from None
 
-    result = body.get("result") if isinstance(body, dict) else None
-    data = result.get("data") if isinstance(result, dict) else None
+    # EmbeddingGemma 2's model-specific native REST response uses top-level
+    # OpenAI-style data entries: {"index": n, "embedding": [...]}.
+    data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, list) or len(data) != len(texts):
         raise ProviderError("Embedding response item count did not match the submitted batch.", category="malformed_embedding")
-    shape = result.get("shape")
-    if shape is not None and shape != [len(texts), EMBEDDING_DIMENSIONS]:
-        raise ProviderError("Embedding response shape did not match the submitted batch and configured dimensions.", category="malformed_embedding")
-    # Native Workers AI returns vectors in request order as result.data rows.
-    return [validate_embedding(vector) for vector in data]
+
+    ordered_vectors: list[list[float] | None] = [None] * len(texts)
+    for item in data:
+        if not isinstance(item, dict):
+            raise ProviderError("Embedding response contained a malformed item.", category="malformed_embedding")
+        index = item.get("index")
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(texts):
+            raise ProviderError("Embedding response contained an invalid item index.", category="malformed_embedding")
+        if ordered_vectors[index] is not None:
+            raise ProviderError("Embedding response contained a duplicate item index.", category="malformed_embedding")
+        ordered_vectors[index] = validate_embedding(item.get("embedding"))
+
+    if any(vector is None for vector in ordered_vectors):
+        raise ProviderError("Embedding response item indexes did not cover the submitted batch.", category="malformed_embedding")
+    return [vector for vector in ordered_vectors if vector is not None]
 
 
 def embed_texts(texts: list[str], *, input_type: EmbeddingInputType = "document") -> list[list[float]]:

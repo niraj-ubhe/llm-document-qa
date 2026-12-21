@@ -29,9 +29,10 @@ def test_embedding_native_batch_request_preserves_response_order(monkeypatch):
     def fake_post(url, *, headers, json, timeout):
         captured.update(url=url, headers=headers, payload=json, timeout=timeout)
         request = httpx.Request("POST", url)
-        return httpx.Response(200, json={"success": True, "result": {
-            "shape": [2, 768], "data": [vector(1.0), vector(0.0)]
-        }}, request=request)
+        return httpx.Response(200, json={"success": True, "data": [
+            {"object": "embedding", "index": 1, "embedding": vector(0.0)},
+            {"object": "embedding", "index": 0, "embedding": vector(1.0)},
+        ]}, request=request)
 
     monkeypatch.setattr(embeddings, "CLOUDFLARE_ACCOUNT_ID", "account")
     monkeypatch.setattr(embeddings, "CLOUDFLARE_API_TOKEN", "test-token")
@@ -56,7 +57,9 @@ def test_embedding_query_uses_query_prefix_and_cloudflare_contract(monkeypatch):
         request = httpx.Request("POST", url)
         return httpx.Response(
             200,
-            json={"success": True, "result": {"shape": [1, 768], "data": [vector(1.0)]}},
+            json={"success": True, "data": [
+                {"object": "embedding", "index": 0, "embedding": vector(1.0)},
+            ]},
             request=request,
         )
 
@@ -75,6 +78,33 @@ def test_embedding_query_uses_query_prefix_and_cloudflare_contract(monkeypatch):
         "input": ["task: search result | query: sample question"],
     }
     assert captured["timeout"] == 30
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        [],
+        [{"index": 0, "embedding": vector(1.0)}],
+        [{"index": 0, "embedding": vector(1.0)}, {"index": 0, "embedding": vector(0.0)}],
+        [{"index": 0, "embedding": vector(1.0)}, {"index": 2, "embedding": vector(0.0)}],
+        [{"index": 0, "embedding": vector(1.0)}, {"index": 1, "embedding": ["bad"] * 768}],
+        [{"index": 0, "embedding": vector(1.0)}, {"index": 1, "embedding": vector(0.0)}, "bad"],
+    ],
+)
+def test_embedding_native_response_rejects_malformed_data(monkeypatch, data):
+    def fake_post(url, **_kwargs):
+        request = httpx.Request("POST", url)
+        return httpx.Response(200, json={"success": True, "data": data}, request=request)
+
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_ACCOUNT_ID", "account")
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_API_TOKEN", "test-token")
+    monkeypatch.setattr(embeddings.httpx, "post", fake_post)
+
+    with pytest.raises(ProviderError) as error:
+        embeddings.embed_texts(["first", "second"])
+
+    assert error.value.category == "malformed_embedding"
 
 
 def test_cloudflare_http_error_logs_only_sanitized_provider_fields(monkeypatch, caplog):
