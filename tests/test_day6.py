@@ -50,6 +50,30 @@ def test_embedding_native_batch_request_preserves_response_order(monkeypatch):
     assert result[1][0] == 0.0
 
 
+def test_embedding_native_rest_result_envelope_preserves_multiple_inputs(monkeypatch):
+    def fake_post(url, **_kwargs):
+        request = httpx.Request("POST", url)
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "result": {"shape": [2, 768], "data": [vector(0.25), vector(0.75)]},
+                "errors": [],
+                "messages": [],
+            },
+            request=request,
+        )
+
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_ACCOUNT_ID", "account")
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_API_TOKEN", "test-token")
+    monkeypatch.setattr(embeddings.httpx, "post", fake_post)
+
+    result = embeddings.embed_texts(["first", "second"])
+
+    assert [item[0] for item in result] == [0.25, 0.75]
+    assert all(len(item) == 768 for item in result)
+
+
 def test_embedding_query_uses_query_prefix_and_cloudflare_contract(monkeypatch):
     captured = {}
 
@@ -107,6 +131,27 @@ def test_embedding_native_response_rejects_malformed_data(monkeypatch, data):
         embeddings.embed_texts(["first", "second"])
 
     assert error.value.category == "malformed_embedding"
+
+
+def test_embedding_native_rest_envelope_rejects_invalid_shape(monkeypatch, caplog):
+    def fake_post(url, **_kwargs):
+        request = httpx.Request("POST", url)
+        return httpx.Response(
+            200,
+            json={"success": True, "result": {"shape": [2, 2048], "data": [vector(1.0), vector(0.0)]}},
+            request=request,
+        )
+
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_ACCOUNT_ID", "account")
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_API_TOKEN", "test-token")
+    monkeypatch.setattr(embeddings.httpx, "post", fake_post)
+
+    with pytest.raises(ProviderError) as error:
+        embeddings.embed_texts(["first", "second"])
+
+    assert error.value.category == "malformed_embedding"
+    assert "reason=rest_result_shape_mismatch" in caplog.text
+    assert "2048" not in caplog.text
 
 
 def test_cloudflare_http_error_logs_only_sanitized_provider_fields(monkeypatch, caplog):

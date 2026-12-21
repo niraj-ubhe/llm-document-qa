@@ -77,6 +77,82 @@ def _cloudflare_error_details(response: httpx.Response, submitted: list[str]) ->
     return code, (safe[:200] or "No provider message supplied.")
 
 
+def _reject_embedding_response(body: object, reason: str) -> ProviderError:
+    """Log response structure only; never log vector or submitted text values."""
+    response_type = type(body).__name__
+    known_top_level_fields = ("success", "result", "data", "shape", "errors", "messages")
+    present_fields = [field for field in known_top_level_fields if isinstance(body, dict) and field in body]
+    result = body.get("result") if isinstance(body, dict) else None
+    result_type = type(result).__name__
+    result_fields = [field for field in ("data", "shape") if isinstance(result, dict) and field in result]
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list) and isinstance(result, dict):
+        data = result.get("data")
+    item = data[0] if isinstance(data, list) and data else None
+    item_fields = [field for field in ("index", "embedding", "object") if isinstance(item, dict) and field in item]
+    vector = item.get("embedding") if isinstance(item, dict) else item
+    logger.warning(
+        "Cloudflare embedding response rejected reason=%s response_type=%s "
+        "known_top_level_fields=%s result_type=%s result_fields=%s "
+        "data_type=%s data_count=%s first_item_type=%s first_item_fields=%s "
+        "vector_type=%s vector_length=%s",
+        reason,
+        response_type,
+        ",".join(present_fields) or "none",
+        result_type,
+        ",".join(result_fields) or "none",
+        type(data).__name__,
+        len(data) if isinstance(data, list) else "n/a",
+        type(item).__name__,
+        ",".join(item_fields) or "none",
+        type(vector).__name__,
+        len(vector) if isinstance(vector, list) else "n/a",
+    )
+    return ProviderError("Cloudflare returned a malformed embedding response.", category="malformed_embedding")
+
+
+def _parse_embedding_response(body: object, expected_count: int) -> list[list[float]]:
+    """Parse documented Workers AI REST and model-specific response shapes."""
+    result = body.get("result") if isinstance(body, dict) else None
+    if isinstance(result, dict):
+        # The account REST API reference documents this envelope with
+        # result.data as an array of vector rows and optional result.shape.
+        data = result.get("data")
+        if not isinstance(data, list) or len(data) != expected_count:
+            raise _reject_embedding_response(body, "rest_result_data_count_or_type")
+        shape = result.get("shape")
+        if shape is not None and shape != [expected_count, EMBEDDING_DIMENSIONS]:
+            raise _reject_embedding_response(body, "rest_result_shape_mismatch")
+        try:
+            return [validate_embedding(vector) for vector in data]
+        except ProviderError as error:
+            raise _reject_embedding_response(body, f"rest_result_vector_validation:{error}") from None
+
+    # The EmbeddingGemma model page also documents top-level OpenAI-style
+    # data entries containing index and embedding fields.
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list) or len(data) != expected_count:
+        raise _reject_embedding_response(body, "indexed_data_count_or_type")
+
+    ordered_vectors: list[list[float] | None] = [None] * expected_count
+    for item in data:
+        if not isinstance(item, dict):
+            raise _reject_embedding_response(body, "indexed_data_item_type")
+        index = item.get("index")
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < expected_count:
+            raise _reject_embedding_response(body, "indexed_data_index_invalid")
+        if ordered_vectors[index] is not None:
+            raise _reject_embedding_response(body, "indexed_data_index_duplicate")
+        try:
+            ordered_vectors[index] = validate_embedding(item.get("embedding"))
+        except ProviderError as error:
+            raise _reject_embedding_response(body, f"indexed_data_vector_validation:{error}") from None
+
+    if any(vector is None for vector in ordered_vectors):
+        raise _reject_embedding_response(body, "indexed_data_index_missing")
+    return [vector for vector in ordered_vectors if vector is not None]
+
+
 def _embed_batch(texts: list[str], input_type: EmbeddingInputType) -> list[list[float]]:
     if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
         raise ProviderError("Cloudflare Workers AI credentials are not configured.", category="configuration_error")
@@ -102,26 +178,7 @@ def _embed_batch(texts: list[str], input_type: EmbeddingInputType) -> list[list[
     except ValueError:
         raise ProviderError("Cloudflare returned invalid embedding JSON.", category="malformed_response") from None
 
-    # EmbeddingGemma 2's model-specific native REST response uses top-level
-    # OpenAI-style data entries: {"index": n, "embedding": [...]}.
-    data = body.get("data") if isinstance(body, dict) else None
-    if not isinstance(data, list) or len(data) != len(texts):
-        raise ProviderError("Embedding response item count did not match the submitted batch.", category="malformed_embedding")
-
-    ordered_vectors: list[list[float] | None] = [None] * len(texts)
-    for item in data:
-        if not isinstance(item, dict):
-            raise ProviderError("Embedding response contained a malformed item.", category="malformed_embedding")
-        index = item.get("index")
-        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(texts):
-            raise ProviderError("Embedding response contained an invalid item index.", category="malformed_embedding")
-        if ordered_vectors[index] is not None:
-            raise ProviderError("Embedding response contained a duplicate item index.", category="malformed_embedding")
-        ordered_vectors[index] = validate_embedding(item.get("embedding"))
-
-    if any(vector is None for vector in ordered_vectors):
-        raise ProviderError("Embedding response item indexes did not cover the submitted batch.", category="malformed_embedding")
-    return [vector for vector in ordered_vectors if vector is not None]
+    return _parse_embedding_response(body, len(texts))
 
 
 def embed_texts(texts: list[str], *, input_type: EmbeddingInputType = "document") -> list[list[float]]:
