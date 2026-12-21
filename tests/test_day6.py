@@ -78,6 +78,34 @@ def test_embedding_query_uses_query_prefix_and_cloudflare_contract(monkeypatch):
     assert captured["timeout"] == 30
 
 
+def test_cloudflare_http_error_logs_only_sanitized_provider_fields(monkeypatch, caplog):
+    submitted = "PRIVATE DOCUMENT TEXT"
+    token = "test-cloudflare-private-token-123456"
+
+    def fake_post(url, **_kwargs):
+        request = httpx.Request("POST", url)
+        return httpx.Response(
+            400,
+            json={"error": {"code": 3003, "message": f"Invalid input {submitted}; Bearer {token}; token={token} " + "x" * 300}},
+            request=request,
+        )
+
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_ACCOUNT_ID", "account")
+    monkeypatch.setattr(embeddings, "CLOUDFLARE_API_TOKEN", token)
+    monkeypatch.setattr(embeddings.httpx, "post", fake_post)
+    with pytest.raises(ProviderError) as error:
+        embeddings.embed_texts([submitted])
+
+    assert error.value.status_code == 400
+    assert "provider_code=3003" in caplog.text
+    assert "Invalid input" in caplog.text
+    assert submitted not in caplog.text
+    assert token not in caplog.text
+    assert "Bearer [redacted]" in caplog.text
+    logged_message = next(record.message.split("message=", 1)[1] for record in caplog.records if "Cloudflare embeddings HTTP error" in record.message)
+    assert len(logged_message) <= 200
+
+
 @pytest.mark.parametrize(
     "bad_vector",
     [[], [math.nan] * 768, [math.inf] * 768, ["bad"] * 768],

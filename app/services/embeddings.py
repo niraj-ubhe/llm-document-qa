@@ -2,6 +2,7 @@
 
 import logging
 import math
+import re
 from numbers import Real
 from typing import Literal
 
@@ -44,15 +45,48 @@ def _prepare_input(text: str, input_type: EmbeddingInputType) -> str:
     raise ValueError("input_type must be 'document' or 'query'.")
 
 
+def _cloudflare_error_details(response: httpx.Response, submitted: list[str]) -> tuple[str, str]:
+    """Extract only bounded Cloudflare error fields, redacting credentials and inputs."""
+    try:
+        body = response.json()
+    except ValueError:
+        return "unavailable", "Non-JSON provider error response."
+    if not isinstance(body, dict):
+        return "unavailable", "Malformed provider error response."
+
+    error = body.get("error")
+    if not isinstance(error, dict):
+        errors = body.get("errors")
+        error = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
+    code = error.get("code", "unavailable")
+    code = str(code) if isinstance(code, (str, int)) and not isinstance(code, bool) else "unavailable"
+    code = code[:64] if re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", code) else "unavailable"
+
+    message = error.get("message")
+    if not isinstance(message, str):
+        return code, "No provider message supplied."
+    safe = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", message).strip()
+    for text in sorted(set(submitted), key=len, reverse=True):
+        if text:
+            safe = safe.replace(text, "[submitted text redacted]")
+    if CLOUDFLARE_API_TOKEN:
+        safe = safe.replace(CLOUDFLARE_API_TOKEN, "[redacted]")
+    safe = re.sub(r"(?i)bearer\s+\S+", "Bearer [redacted]", safe)
+    safe = re.sub(r"\b(?:sk-or-v1|sk|api[_-]?key|token)[-_=: ]+[A-Za-z0-9._-]{8,}\b", "[credential redacted]", safe, flags=re.IGNORECASE)
+    safe = re.sub(r"(?i)(password|secret|api_key|token)=([^&\s]+)", r"\1=[redacted]", safe)
+    return code, (safe[:200] or "No provider message supplied.")
+
+
 def _embed_batch(texts: list[str], input_type: EmbeddingInputType) -> list[list[float]]:
     if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
         raise ProviderError("Cloudflare Workers AI credentials are not configured.", category="configuration_error")
     url = f"{BASE_URL}/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/embeddings"
+    prepared_inputs = [_prepare_input(text, input_type) for text in texts]
     try:
         response = httpx.post(
             url,
             headers={"Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}", "Content-Type": "application/json"},
-            json={"model": CLOUDFLARE_EMBEDDING_MODEL, "input": [_prepare_input(text, input_type) for text in texts]},
+            json={"model": CLOUDFLARE_EMBEDDING_MODEL, "input": prepared_inputs},
             timeout=OPENROUTER_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
@@ -60,6 +94,8 @@ def _embed_batch(texts: list[str], input_type: EmbeddingInputType) -> list[list[
     except httpx.TimeoutException as error:
         raise ProviderError(f"Cloudflare embedding request timed out ({type(error).__name__}).", category="timeout") from None
     except httpx.HTTPStatusError as error:
+        error_code, safe_message = _cloudflare_error_details(error.response, [*texts, *prepared_inputs])
+        logger.warning("Cloudflare embeddings HTTP error status_code=%s provider_code=%s message=%s", error.response.status_code, error_code, safe_message)
         raise ProviderError(f"Cloudflare embedding request failed with HTTP {error.response.status_code}.", category="http_error", status_code=error.response.status_code) from None
     except httpx.RequestError as error:
         raise ProviderError(f"Cloudflare embedding request failed ({type(error).__name__}).", category="network_error") from None
