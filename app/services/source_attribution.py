@@ -7,7 +7,7 @@ from app.models import DocumentChunk
 
 
 _TOKEN = re.compile(r"\b[a-z0-9]+(?::[a-z0-9]+)?\b", re.IGNORECASE)
-_NUMBER = re.compile(r"(?<!\w)\d[\d,]*(?:\.\d+)?(?!\w)")
+_NUMBER = re.compile(r"(?<!\w)\d[\d,]*(?::\d+)?(?:\.\d+)?(?!\w)")
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+")
 _STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "could",

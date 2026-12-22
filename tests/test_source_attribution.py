@@ -47,6 +47,14 @@ def test_wrong_numeric_or_weekday_claim_has_no_supporting_source():
     assert select_supporting_chunks("They receive leave on Wednesday.", [passage]) == []
 
 
+def test_source_selection_preserves_time_anchor_matching():
+    passage = chunk(1, "The engineering planning meeting is Monday at 10:00 AM.")
+
+    assert select_supporting_chunks(
+        "The meeting is Monday at 10:00 AM.", [passage]
+    ) == [passage]
+
+
 def test_ask_cites_procurement_threshold_when_answer_repeats_question_amount(
     api_client, monkeypatch
 ):
