@@ -497,3 +497,30 @@ def test_search_returns_separate_similarity_and_rerank_scores(api_client, monkey
     assert result["filename"] == "guide.pdf"
     assert result["similarity_score"] == pytest.approx(1.0)
     assert result["relevance_score"] == pytest.approx(0.87)
+
+
+def test_search_falls_back_to_vector_results_when_reranking_fails(api_client, monkeypatch):
+    client, sessions, _ = api_client
+    with sessions() as session:
+        document = Document(filename="guide.pdf", content_type="application/pdf", status="extracted")
+        session.add(document)
+        session.flush()
+        session.add(DocumentChunk(document_id=document.id, chunk_index=0, text="Remote work policy.", embedding=vector(1)))
+        session.commit()
+
+    monkeypatch.setattr(main_module, "embed_texts", lambda _texts, **_kwargs: [vector(1)])
+    monkeypatch.setattr(
+        main_module,
+        "rerank_candidates",
+        lambda *_args: (_ for _ in ()).throw(
+            ProviderError("provider detail", category="http_error", status_code=400)
+        ),
+    )
+
+    response = client.post("/search", json={"query": "remote work policy", "top_k": 1})
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["reranked"] is False
+    assert len(result["results"]) == 1
+    assert result["results"][0]["similarity_score"] == result["results"][0]["relevance_score"]

@@ -567,7 +567,7 @@ def embed_missing_document_chunks(
 
 def _retrieve_results(
     query: str, top_k: int, db: Session
-) -> list[tuple[DocumentChunk, float, float]]:
+) -> tuple[list[tuple[DocumentChunk, float, float]], bool]:
     """Run the shared embedding, cosine-search, and reranking pipeline."""
     try:
         chunks = db.scalars(
@@ -581,7 +581,7 @@ def _retrieve_results(
         ) from error
 
     if not chunks:
-        return []
+        return [], False
 
     try:
         query_embedding = embed_texts([query], input_type="query")[0]
@@ -593,20 +593,26 @@ def _retrieve_results(
 
     candidates = rank_candidates(chunks, query_embedding, SEARCH_CANDIDATE_LIMIT)
     if not candidates:
-        return []
+        return [], False
 
     try:
-        return rerank_candidates(query, candidates, top_k)
+        reranked = rerank_candidates(query, candidates, top_k)
+        return reranked, bool(reranked)
     except ProviderError as error:
-        raise HTTPException(
-            status_code=503,
-            detail="Candidate retrieval succeeded, but reranking failed. Retry the search.",
-        ) from error
+        logger.warning(
+            "Reranking unavailable; using vector retrieval results category=%s status_code=%s",
+            error.category,
+            error.status_code if error.status_code is not None else "n/a",
+        )
+        return [
+            (chunk, similarity, similarity)
+            for chunk, similarity in candidates[:top_k]
+        ], False
 
 
 @app.post("/search", response_model=SearchResponse)
 def search_documents(request: SearchRequest, db: Session = Depends(get_db)):
-    reranked = _retrieve_results(request.query, request.top_k, db)
+    results, was_reranked = _retrieve_results(request.query, request.top_k, db)
     return SearchResponse(
         results=[
             {
@@ -619,16 +625,16 @@ def search_documents(request: SearchRequest, db: Session = Depends(get_db)):
                 "relevance_score": relevance,
                 "text": chunk.text,
             }
-            for chunk, similarity, relevance in reranked
+            for chunk, similarity, relevance in results
         ],
-        reranked=bool(reranked),
+        reranked=was_reranked,
     )
 
 
 @app.post("/ask", response_model=AskResponse)
 def ask_documents(request: SearchRequest, db: Session = Depends(get_db)):
     """Retrieve and rerank document passages, then generate a grounded answer."""
-    retrieved = _retrieve_results(request.query, request.top_k, db)
+    retrieved, _was_reranked = _retrieve_results(request.query, request.top_k, db)
     selected = []
     seen_chunk_ids = set()
     context_limit = min(request.top_k, GENERATION_CONTEXT_CHUNK_LIMIT)

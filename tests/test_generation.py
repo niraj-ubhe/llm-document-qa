@@ -239,6 +239,32 @@ def test_ask_returns_actual_sources_and_only_selected_context(api_client, monkey
     assert "Remote work is allowed Tuesday and Friday." in generation_call["payload"]["messages"][1]["content"]
 
 
+def test_ask_generates_answer_when_reranking_is_unavailable(api_client, monkeypatch):
+    client, sessions, _ = api_client
+    document_id, chunk_id = add_chunk(sessions, "Remote work is allowed on Fridays.")
+    monkeypatch.setattr(main_module, "embed_texts", lambda _texts, **_kwargs: [vector(1.0)])
+    monkeypatch.setattr(
+        main_module,
+        "rerank_candidates",
+        lambda *_args: (_ for _ in ()).throw(
+            ProviderError("provider failure", category="http_error", status_code=400)
+        ),
+    )
+    generation_calls = []
+
+    def fake_chat(_path, payload, **_kwargs):
+        generation_calls.append(payload)
+        return {"choices": [{"message": {"content": "Remote work is allowed on Fridays."}}]}
+
+    monkeypatch.setattr(generation, "post_openrouter", fake_chat)
+    response = client.post("/ask", json={"query": "When is remote work allowed?", "top_k": 1})
+
+    assert response.status_code == 200
+    assert response.json()["answer"] == "Remote work is allowed on Fridays."
+    assert response.json()["sources"][0]["chunk_id"] == chunk_id
+    assert generation_calls
+
+
 def test_ask_without_document_context_does_not_call_models(api_client, monkeypatch):
     client, _, _ = api_client
     monkeypatch.setattr(
