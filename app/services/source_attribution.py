@@ -7,6 +7,7 @@ from app.models import DocumentChunk
 
 
 _TOKEN = re.compile(r"\b[a-z0-9]+(?::[a-z0-9]+)?\b", re.IGNORECASE)
+_NUMBER = re.compile(r"(?<!\w)\d[\d,]*(?:\.\d+)?(?!\w)")
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+")
 _STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "could",
@@ -40,8 +41,16 @@ def _terms(text: str) -> set[str]:
     }
 
 
+def _numeric_anchors(text: str) -> set[str]:
+    """Return normalized numbers, including comma-grouped currency amounts."""
+    return {match.group(0).replace(",", "") for match in _NUMBER.finditer(text)}
+
+
 def select_supporting_chunks(
-    answer: str, retrieved_chunks: Sequence[DocumentChunk]
+    answer: str,
+    retrieved_chunks: Sequence[DocumentChunk],
+    *,
+    question: str = "",
 ) -> list[DocumentChunk]:
     """Return unique retrieved chunks with the strongest lexical support per claim.
 
@@ -62,6 +71,7 @@ def select_supporting_chunks(
     if not unique_chunks:
         return []
 
+    question_numbers = _numeric_anchors(question)
     selected_ids = set()
     answer_sentences = [
         sentence.strip()
@@ -69,14 +79,20 @@ def select_supporting_chunks(
         if sentence.strip()
     ]
     for sentence in answer_sentences:
-        sentence_terms = _terms(sentence)
+        answer_terms = _NUMBER.sub(
+            lambda match: ""
+            if match.group(0).replace(",", "") in question_numbers
+            else match.group(0),
+            sentence,
+        )
+        sentence_terms = _terms(answer_terms)
         content_terms = sentence_terms - _STOP_WORDS
         anchors = {
             term
             for term in sentence_terms
-            if re.fullmatch(r"\d+(?::\d+)?", term)
-            or term in _WEEKDAYS.values()
+            if term in _WEEKDAYS.values()
         }
+        anchors.update(_numeric_anchors(sentence) - question_numbers)
         if not content_terms:
             continue
 

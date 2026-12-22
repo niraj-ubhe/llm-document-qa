@@ -47,6 +47,67 @@ def test_wrong_numeric_or_weekday_claim_has_no_supporting_source():
     assert select_supporting_chunks("They receive leave on Wednesday.", [passage]) == []
 
 
+def test_ask_cites_procurement_threshold_when_answer_repeats_question_amount(
+    api_client, monkeypatch
+):
+    client, sessions, _engine = api_client
+    with sessions() as session:
+        document = Document(
+            filename="procurement-policy.pdf",
+            content_type="application/pdf",
+            status="extracted",
+        )
+        session.add(document)
+        session.flush()
+        source_chunk = DocumentChunk(
+            document_id=document.id,
+            chunk_index=0,
+            text=(
+                "Below ₹25,000: department manager approval. "
+                "₹25,000 through ₹1,00,000: department manager + Finance. "
+                "Above ₹1,00,000: department manager + Finance + COO."
+            ),
+            embedding=[1.0],
+            page_number=3,
+            document=document,
+        )
+        session.add(source_chunk)
+        session.commit()
+        chunk_id = source_chunk.id
+
+    monkeypatch.setattr(
+        main_module,
+        "_retrieve_results",
+        lambda *_args: ([(source_chunk, 0.9, 0.8)], True),
+    )
+    monkeypatch.setattr(
+        generation,
+        "post_openrouter",
+        lambda *_args, **_kwargs: {
+            "choices": [
+                {
+                    "message": {
+                        "content": (
+                            "For a ₹75,000 purchase, department manager and Finance "
+                            "approval are required."
+                        )
+                    }
+                }
+            ]
+        },
+    )
+
+    response = client.post(
+        "/ask",
+        json={"query": "What approvals are required for a ₹75,000 purchase?", "top_k": 1},
+    )
+
+    assert response.status_code == 200
+    assert "department manager and Finance" in response.json()["answer"]
+    assert [source["chunk_id"] for source in response.json()["sources"]] == [chunk_id]
+    assert response.json()["sources"][0]["page_number"] == 3
+
+
 def test_source_selection_handles_empty_and_missing_information_answers():
     passage = chunk(1, "The engineering planning meeting is Monday at 10:00 AM.")
 

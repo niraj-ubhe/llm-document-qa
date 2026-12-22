@@ -672,7 +672,9 @@ def ask_documents(request: SearchRequest, db: Session = Depends(get_db)):
         ) from error
 
     source_chunks = select_supporting_chunks(
-        answer, [chunk for chunk, _similarity, _relevance in selected]
+        answer,
+        [chunk for chunk, _similarity, _relevance in selected],
+        question=request.query,
     )
     if not source_chunks and answer != NOT_FOUND_ANSWER:
         # Without a matching source, do not return a generated claim unsupported
