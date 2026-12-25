@@ -126,11 +126,8 @@ def test_list_documents_includes_upload_date_and_chunk_counts(api_client):
     assert documents["first.pdf"]["created_at"]
 
 
-def test_delete_document_requires_admin_key_and_removes_only_its_chunks(
-    api_client, monkeypatch
-):
+def test_delete_document_removes_only_its_document_and_chunks(api_client):
     client, sessions, _engine = api_client
-    monkeypatch.setattr(main_module, "DOCUMENT_ADMIN_API_KEY", "admin-secret")
     with sessions() as session:
         target = Document(
             filename="delete-me.pdf", content_type="application/pdf", status="extracted"
@@ -150,15 +147,7 @@ def test_delete_document_requires_admin_key_and_removes_only_its_chunks(
         )
         session.commit()
 
-    unauthorized = client.delete(
-        f"/documents/{target_id}", headers={"X-Document-Admin-Key": "wrong"}
-    )
-    assert unauthorized.status_code == 403
-
-    response = client.delete(
-        f"/documents/{target_id}",
-        headers={"X-Document-Admin-Key": "admin-secret"},
-    )
+    response = client.delete(f"/documents/{target_id}")
 
     assert response.status_code == 200
     assert response.json() == {"id": target_id, "deleted": True}
@@ -177,33 +166,17 @@ def test_delete_document_requires_admin_key_and_removes_only_its_chunks(
         ) == 1
 
 
-def test_delete_nonexistent_document_returns_404(api_client, monkeypatch):
+def test_delete_nonexistent_document_returns_404(api_client):
     client, _sessions, _engine = api_client
-    monkeypatch.setattr(main_module, "DOCUMENT_ADMIN_API_KEY", "admin-secret")
 
-    response = client.delete(
-        "/documents/9999", headers={"X-Document-Admin-Key": "admin-secret"}
-    )
+    response = client.delete("/documents/9999")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Document not found."}
 
 
-def test_delete_is_disabled_when_admin_key_is_not_configured(api_client, monkeypatch):
-    client, _sessions, _engine = api_client
-    monkeypatch.setattr(main_module, "DOCUMENT_ADMIN_API_KEY", None)
-
-    response = client.delete(
-        "/documents/1", headers={"X-Document-Admin-Key": "any-value"}
-    )
-
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Document deletion is not configured."}
-
-
-def test_document_delete_rolls_back_when_database_delete_fails(api_client, monkeypatch):
+def test_document_delete_rolls_back_when_database_delete_fails(api_client):
     client, sessions, test_engine = api_client
-    monkeypatch.setattr(main_module, "DOCUMENT_ADMIN_API_KEY", "admin-secret")
     with sessions() as session:
         document = Document(
             filename="keep-after-failure.pdf",
@@ -224,10 +197,7 @@ def test_document_delete_rolls_back_when_database_delete_fails(api_client, monke
 
     event.listen(test_engine, "before_cursor_execute", fail_document_delete)
     try:
-        response = client.delete(
-            f"/documents/{document_id}",
-            headers={"X-Document-Admin-Key": "admin-secret"},
-        )
+        response = client.delete(f"/documents/{document_id}")
     finally:
         event.remove(test_engine, "before_cursor_execute", fail_document_delete)
 

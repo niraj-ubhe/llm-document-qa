@@ -6,7 +6,7 @@ from secrets import compare_digest
 from threading import Lock
 from time import monotonic
 import traceback
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Path, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy import inspect as sqlalchemy_inspect
 from sqlalchemy import text
@@ -18,7 +18,6 @@ from app.database import Base, SessionLocal, engine
 from app.config import (
     API_KEY,
     APP_ENV,
-    DOCUMENT_ADMIN_API_KEY,
     CHUNK_OVERLAP,
     CHUNK_SIZE,
     GENERATION_CONTEXT_CHUNK_LIMIT,
@@ -335,19 +334,8 @@ def list_documents(db: Session = Depends(get_db)):
 
 @app.delete("/documents/{document_id}", response_model=DocumentDeleteResponse)
 def delete_document(
-    document_id: int = Path(ge=1),
-    admin_key: str | None = Header(default=None, alias="X-Document-Admin-Key"),
-    db: Session = Depends(get_db),
+    document_id: int = Path(ge=1), db: Session = Depends(get_db)
 ):
-    if not DOCUMENT_ADMIN_API_KEY:
-        raise HTTPException(
-            status_code=503, detail="Document deletion is not configured."
-        )
-    if not admin_key or not compare_digest(admin_key, DOCUMENT_ADMIN_API_KEY):
-        raise HTTPException(
-            status_code=403, detail="Administrator authorization is required."
-        )
-
     try:
         document = db.get(Document, document_id)
         if document is None:

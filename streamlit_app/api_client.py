@@ -49,7 +49,7 @@ def _safe_error(status_code: int) -> str:
     if status_code == 404:
         return "That document was not found. Refresh the document list and try again."
     if status_code == 403:
-        return "Administrator authorization is required to delete documents."
+        return "The request is not authorized to perform this action."
     return "The document service could not complete this request. Please try again later."
 
 
@@ -113,7 +113,6 @@ class DocumentQAClient:
         *,
         protected: bool = True,
         allow_list: bool = False,
-        admin_key: str | None = None,
         **kwargs: Any,
     ) -> Any:
         is_upload = method.upper() == "POST" and path.rstrip("/") == "/documents/upload"
@@ -125,8 +124,6 @@ class DocumentQAClient:
             )
         try:
             headers = self._headers(protected=protected)
-            if admin_key is not None:
-                headers["X-Document-Admin-Key"] = admin_key
             response = self.session.request(
                 method,
                 self._url(path),
@@ -209,17 +206,8 @@ class DocumentQAClient:
             raise APIError("The document service returned an unexpected document list.")
         return body
 
-    def delete_document(self, document_id: int, admin_key: str) -> dict[str, Any]:
-        if not admin_key or not admin_key.strip():
-            raise APIError(
-                "Enter the administrator key to delete a document.",
-                category="configuration",
-            )
-        return self._request(
-            "DELETE",
-            f"/documents/{document_id}",
-            admin_key=admin_key.strip(),
-        )
+    def delete_document(self, document_id: int) -> dict[str, Any]:
+        return self._request("DELETE", f"/documents/{document_id}")
 
     def upload_pdf(self, filename: str, content: bytes, content_type: str = "application/pdf") -> dict[str, Any]:
         filename_is_pdf = filename.lower().endswith(".pdf")

@@ -55,29 +55,16 @@ def test_list_documents_uses_protected_documents_endpoint():
     assert kwargs["headers"] == {"X-API-Key": "key"}
 
 
-def test_delete_document_uses_protected_endpoint_and_maps_missing_id():
+def test_delete_document_uses_existing_protected_endpoint_and_maps_missing_id():
     session = FakeSession(FakeResponse(body={"id": 7, "deleted": True}))
     client = DocumentQAClient("https://api.example", "key", session=session)
-    assert client.delete_document(7, "admin-secret") == {"id": 7, "deleted": True}
+    assert client.delete_document(7) == {"id": 7, "deleted": True}
     assert session.calls[0][0][:2] == ("DELETE", "https://api.example/documents/7")
-    assert session.calls[0][1]["headers"] == {
-        "X-API-Key": "key",
-        "X-Document-Admin-Key": "admin-secret",
-    }
+    assert session.calls[0][1]["headers"] == {"X-API-Key": "key"}
 
     missing = FakeSession(FakeResponse(status_code=404, body={"detail": "not found"}))
     with pytest.raises(APIError, match="document was not found"):
-        DocumentQAClient("https://api.example", "key", session=missing).delete_document(
-            99, "admin-secret"
-        )
-
-
-def test_delete_document_requires_admin_key_before_request():
-    session = FakeSession()
-    client = DocumentQAClient("https://api.example", "key", session=session)
-    with pytest.raises(APIError, match="administrator key"):
-        client.delete_document(7, " ")
-    assert session.calls == []
+        DocumentQAClient("https://api.example", "key", session=missing).delete_document(99)
 
 
 def test_health_is_public_but_protected_requests_require_key():
@@ -87,6 +74,8 @@ def test_health_is_public_but_protected_requests_require_key():
     assert session.calls[0][1]["headers"] == {}
     with pytest.raises(APIError, match="not configured"):
         client.search("query")
+    with pytest.raises(APIError, match="not configured"):
+        client.delete_document(7)
     assert len(session.calls) == 1
 
 

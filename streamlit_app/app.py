@@ -143,8 +143,6 @@ with documents_tab:
     deleted_name = st.session_state.pop("document_delete_success", None)
     if deleted_name:
         st.success(f"{deleted_name} was deleted.")
-    if st.session_state.pop("clear_document_admin_key", False):
-        st.session_state.pop("document_admin_key", None)
 
     try:
         documents = client.list_documents()
@@ -172,31 +170,25 @@ with documents_tab:
 
                     pending_id = st.session_state.get("pending_document_delete_id")
                     if pending_id == document_id:
-                        st.warning(f"Delete **{filename}** and all of its chunks?")
-                        admin_key = st.text_input(
-                            "Administrator deletion key",
-                            type="password",
-                            key="document_admin_key",
-                            help="The backend checks this key; it is not stored in the app source.",
-                        )
+                        st.warning("Are you sure you want to delete this document?")
                         confirm, cancel = st.columns(2)
                         if confirm.button(
-                            "Confirm delete", key=f"confirm_delete_{document_id}", type="primary"
+                            "Yes, Delete", key=f"confirm_delete_{document_id}", type="primary"
                         ):
                             try:
-                                client.delete_document(document_id, admin_key)
+                                client.delete_document(document_id)
                             except APIError as error:
                                 st.error(error.message)
                             else:
                                 st.session_state.pop("pending_document_delete_id", None)
-                                st.session_state["clear_document_admin_key"] = True
                                 st.session_state["document_delete_success"] = filename
                                 st.rerun()
                         if cancel.button("Cancel", key=f"cancel_delete_{document_id}"):
                             st.session_state.pop("pending_document_delete_id", None)
-                            st.session_state["clear_document_admin_key"] = True
                             st.rerun()
-                    elif action.button("Delete", key=f"delete_document_{document_id}"):
+                    elif action.button(
+                        "×", key=f"delete_document_{document_id}", help="Delete this document"
+                    ):
                         st.session_state["pending_document_delete_id"] = document_id
                         st.rerun()
 
