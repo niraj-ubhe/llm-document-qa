@@ -8,6 +8,17 @@ from app.models import DocumentChunk
 
 _TOKEN = re.compile(r"\b[a-z0-9]+(?::[a-z0-9]+)?\b", re.IGNORECASE)
 _NUMBER = re.compile(r"(?<!\w)\d[\d,]*(?::\d+)?(?:\.\d+)?(?!\w)")
+_CURRENCY_AMOUNT = re.compile(r"(?:₹|\bINR\b|\bRs\.?\s*)\s*([\d,]+)", re.IGNORECASE)
+_CLOSED_RANGE = re.compile(
+    r"(?:₹\s*)?([\d,]+)\s*(?:[-–—]|\bto\b|\bthrough\b)\s*"
+    r"(?:₹\s*)?([\d,]+)",
+    re.IGNORECASE,
+)
+_ABOVE_THRESHOLD = re.compile(
+    r"\b(?:above|over|greater\s+than|more\s+than|exceeding)\s*"
+    r"(?:₹\s*)?([\d,]+)",
+    re.IGNORECASE,
+)
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+")
 _STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "could",
@@ -44,6 +55,39 @@ def _terms(text: str) -> set[str]:
 def _numeric_anchors(text: str) -> set[str]:
     """Return normalized numbers, including comma-grouped currency amounts."""
     return {match.group(0).replace(",", "") for match in _NUMBER.finditer(text)}
+
+
+def _currency_amounts(text: str) -> set[int]:
+    return {int(match.group(1).replace(",", "")) for match in _CURRENCY_AMOUNT.finditer(text)}
+
+
+def _question_amount_matches_thresholds(question: str, passage: str) -> bool | None:
+    """Return whether a question amount satisfies any numeric passage condition.
+
+    ``None`` means the passage does not contain a recognized range or "above"
+    threshold, so the caller can retain its normal lexical attribution behavior.
+    Closed ranges include both endpoints; "above" is strict.
+    """
+    amounts = _currency_amounts(question)
+    if not amounts:
+        return None
+
+    ranges = [
+        (int(match.group(1).replace(",", "")), int(match.group(2).replace(",", "")))
+        for match in _CLOSED_RANGE.finditer(passage)
+    ]
+    thresholds = [
+        int(match.group(1).replace(",", ""))
+        for match in _ABOVE_THRESHOLD.finditer(passage)
+    ]
+    if not ranges and not thresholds:
+        return None
+
+    return any(
+        lower <= amount <= upper
+        for amount in amounts
+        for lower, upper in ranges
+    ) or any(amount > threshold for amount in amounts for threshold in thresholds)
 
 
 def select_supporting_chunks(
@@ -99,6 +143,9 @@ def select_supporting_chunks(
         matches = []
         for chunk in unique_chunks:
             chunk_terms = _terms(chunk.text)
+            threshold_match = _question_amount_matches_thresholds(question, chunk.text)
+            if threshold_match is False:
+                continue
             if weekday_anchors and not weekday_anchors.issubset(chunk_terms):
                 continue
             if numeric_anchors and not numeric_anchors.issubset(

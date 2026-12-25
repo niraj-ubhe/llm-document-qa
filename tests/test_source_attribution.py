@@ -164,6 +164,87 @@ def test_ask_cites_procurement_threshold_for_60000_purchase(api_client, monkeypa
     assert response.json()["sources"][0]["page_number"] == 3
 
 
+def test_source_selection_accepts_inclusive_75000_range_boundary():
+    passage = chunk(
+        1,
+        "₹25,000–₹75,000 (inclusive): Department Manager + Finance Controller.",
+    )
+
+    sources = select_supporting_chunks(
+        "Department Manager and Finance Controller approval is required.",
+        [passage],
+        question="Who approves a purchase worth ₹75,000?",
+    )
+
+    assert sources == [passage]
+
+
+def test_source_selection_rejects_75000_at_strict_above_threshold():
+    passage = chunk(
+        1,
+        "Above ₹75,000 requires approval from the Department Manager and Finance Controller.",
+    )
+
+    assert select_supporting_chunks(
+        "The Department Manager and Finance Controller must approve.",
+        [passage],
+        question="Who approves a purchase worth ₹75,000?",
+    ) == []
+
+
+def test_ask_cites_all_approvers_for_90000_purchase(api_client, monkeypatch):
+    client, sessions, _engine = api_client
+    with sessions() as session:
+        document = Document(
+            filename="procurement-policy.pdf",
+            content_type="application/pdf",
+            status="extracted",
+        )
+        session.add(document)
+        session.flush()
+        source_chunk = DocumentChunk(
+            document_id=document.id,
+            chunk_index=0,
+            text=(
+                "Above ₹75,000 requires approval from the Department Manager, "
+                "Finance Controller, and Head of Operations."
+            ),
+            embedding=[1.0],
+            page_number=3,
+            document=document,
+        )
+        session.add(source_chunk)
+        session.commit()
+        chunk_id = source_chunk.id
+
+    monkeypatch.setattr(
+        main_module,
+        "_retrieve_results",
+        lambda *_args: ([(source_chunk, 0.9, 0.8)], True),
+    )
+    monkeypatch.setattr(
+        generation,
+        "_post_gemini",
+        lambda *_args, **_kwargs: gemini_body(
+            "For this purchase, approval is required from the Department Manager, "
+            "Finance Controller, and Head of Operations."
+        ),
+    )
+
+    response = client.post(
+        "/ask",
+        json={"query": "Who must approve a purchase worth ₹90,000?", "top_k": 1},
+    )
+
+    assert response.status_code == 200
+    answer = response.json()["answer"]
+    assert answer != generation.NOT_FOUND_ANSWER
+    assert "Department Manager" in answer
+    assert "Finance Controller" in answer
+    assert "Head of Operations" in answer
+    assert [source["chunk_id"] for source in response.json()["sources"]] == [chunk_id]
+
+
 def test_source_selection_handles_empty_and_missing_information_answers():
     passage = chunk(1, "The engineering planning meeting is Monday at 10:00 AM.")
 
