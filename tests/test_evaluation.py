@@ -346,9 +346,9 @@ def test_handbook_search_and_ask_attribute_the_retrieved_chunk(
     )
     monkeypatch.setattr(
         generation,
-        "post_openrouter",
+        "_post_gemini",
         lambda *_args, **_kwargs: {
-            "choices": [{"message": {"content": case["expected_answer"]}}]
+            "candidates": [{"content": {"parts": [{"text": case["expected_answer"]}]}}]
         },
     )
 
@@ -405,15 +405,19 @@ def test_missing_information_fixture_uses_abstention_instruction(
         ],
     )
 
-    def fake_generation(_path, payload, **_kwargs):
+    def fake_generation(payload):
         captured["payload"] = payload
-        return {"choices": [{"message": {"content": generation.NOT_FOUND_ANSWER}}]}
+        return {
+            "candidates": [
+                {"content": {"parts": [{"text": generation.NOT_FOUND_ANSWER}]}}
+            ]
+        }
 
-    monkeypatch.setattr(generation, "post_openrouter", fake_generation)
+    monkeypatch.setattr(generation, "_post_gemini", fake_generation)
     response = client.post("/ask", json={"query": case["question"], "top_k": 1})
 
     assert response.status_code == 200
     assert response.json()["answer"] == generation.NOT_FOUND_ANSWER
-    system_prompt = captured["payload"]["messages"][0]["content"]
+    system_prompt = captured["payload"]["systemInstruction"]["parts"][0]["text"]
     assert "If the answer" in system_prompt
     assert "not found in the uploaded documents" in system_prompt

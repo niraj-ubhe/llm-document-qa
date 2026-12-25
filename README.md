@@ -12,9 +12,9 @@ A PDF question-answering app built with FastAPI and Streamlit. It extracts text 
 - Generates 768-dimensional vectors with Cloudflare Workers AI `@cf/google/embeddinggemma-2`.
 - Stores documents, chunks, page numbers, and JSON embeddings in PostgreSQL.
 - Ranks passages by cosine similarity, then reranks with OpenRouter. If reranking fails, the API uses the vector ranking.
-- Generates grounded answers with OpenRouter and returns supporting source passages.
+- Generates grounded answers with Google's Gemini API and returns supporting source passages.
 - Stack: Python 3.11, FastAPI, Pydantic, SQLAlchemy, Alembic, PostgreSQL, Streamlit, `pypdf`, `httpx`, and `requests`.
-- Reranking and generation use OpenRouter. Default models are `nvidia/nemotron-3.5-rerank-8b:free` and `nvidia/nemotron-3-ultra-550b-a55b:free`; `OPENROUTER_RERANK_MODEL` and `GENERATION_MODEL` can override them.
+- OpenRouter handles reranking; Gemini handles answer generation. Configure `OPENROUTER_RERANK_MODEL` and `GENERATION_MODEL` to override their defaults.
 
 ## RAG workflow
 
@@ -32,7 +32,7 @@ flowchart TB
     Store --> Search[Vector similarity search]
     QEmbed --> Search
     Search --> Rank[OpenRouter reranking]
-    Rank -->|success| LLM[OpenRouter answer generation]
+    Rank -->|success| LLM[Gemini answer generation]
     Rank -->|failure: vector results| LLM
     LLM --> Sources[Answer and source references]
   end
@@ -57,7 +57,7 @@ python -m pip install -r streamlit_app/requirements.txt
 Copy-Item .env.example .env
 ```
 
-Set backend values in `.env` using these names: `DATABASE_URL`, `APP_ENV`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `OPENROUTER_API_KEY`. `API_KEY` is required in production. Optional settings: `CHUNK_SIZE`, `CHUNK_OVERLAP`, `OPENROUTER_RERANK_MODEL`, `GENERATION_MODEL`, `GENERATION_PROVIDER_ORDER`, `GENERATION_PROVIDER_ONLY`, `GENERATION_ALLOW_FALLBACKS`, `OPENROUTER_TIMEOUT_SECONDS`, `GENERATION_TIMEOUT_SECONDS`, `SEARCH_CANDIDATE_LIMIT`, `MAX_RERANK_DOCUMENT_CHARS`, and `GENERATION_CONTEXT_CHUNK_LIMIT`.
+Set backend values in `.env` using these names: `DATABASE_URL`, `APP_ENV`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `OPENROUTER_API_KEY`, and `GEMINI_API_KEY`. `API_KEY` is required in production. Optional settings: `CHUNK_SIZE`, `CHUNK_OVERLAP`, `OPENROUTER_RERANK_MODEL`, `GENERATION_MODEL`, `OPENROUTER_TIMEOUT_SECONDS`, `GENERATION_TIMEOUT_SECONDS`, `SEARCH_CANDIDATE_LIMIT`, `MAX_RERANK_DOCUMENT_CHARS`, and `GENERATION_CONTEXT_CHUNK_LIMIT`.
 
 Do not commit `.env` or `.streamlit/secrets.toml`. Streamlit reads `BACKEND_API_URL` and `BACKEND_API_KEY` from secrets or environment variables. On Streamlit Community Cloud, set them under **Settings → Secrets**.
 

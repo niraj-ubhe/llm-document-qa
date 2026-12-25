@@ -4,6 +4,10 @@ from app.services import generation
 from app.services.source_attribution import select_supporting_chunks
 
 
+def gemini_body(answer: str) -> dict:
+    return {"candidates": [{"content": {"parts": [{"text": answer}]}}]}
+
+
 def chunk(chunk_id: int, text: str) -> DocumentChunk:
     return DocumentChunk(
         id=chunk_id,
@@ -90,19 +94,10 @@ def test_ask_cites_procurement_threshold_when_answer_repeats_question_amount(
     )
     monkeypatch.setattr(
         generation,
-        "post_openrouter",
-        lambda *_args, **_kwargs: {
-            "choices": [
-                {
-                    "message": {
-                        "content": (
-                            "For a ₹75,000 purchase, department manager and Finance "
-                            "approval are required."
-                        )
-                    }
-                }
-            ]
-        },
+        "_post_gemini",
+        lambda *_args, **_kwargs: gemini_body(
+            "For a ₹75,000 purchase, department manager and Finance approval are required."
+        ),
     )
 
     response = client.post(
@@ -151,15 +146,15 @@ def test_low_scoring_relevant_chunk_is_still_sent_and_cited(api_client, monkeypa
     monkeypatch.setattr(
         main_module,
         "_retrieve_results",
-        lambda *_args: [(source_chunk, 0.1, 0.001)],
+        lambda *_args: ([(source_chunk, 0.1, 0.001)], True),
     )
     sent_context = {}
 
-    def fake_chat(_path, payload, **_kwargs):
+    def fake_chat(payload):
         sent_context["payload"] = payload
-        return {"choices": [{"message": {"content": "Tuesdays and Fridays."}}]}
+        return gemini_body("Tuesdays and Fridays.")
 
-    monkeypatch.setattr(generation, "post_openrouter", fake_chat)
+    monkeypatch.setattr(generation, "_post_gemini", fake_chat)
     response = client.post("/ask", json={"query": "Which days are remote?", "top_k": 3})
 
     assert response.status_code == 200
@@ -170,7 +165,7 @@ def test_low_scoring_relevant_chunk_is_still_sent_and_cited(api_client, monkeypa
     assert result["sources"][0]["filename"] == "northstar-handbook.pdf"
     assert result["sources"][0]["page_number"] == 2
     assert result["sources"][0]["text"] == source_chunk.text
-    user_prompt = sent_context["payload"]["messages"][1]["content"]
+    user_prompt = sent_context["payload"]["contents"][0]["parts"][0]["text"]
     assert source_chunk.text in user_prompt
 
 
@@ -198,18 +193,21 @@ def test_ask_deduplicates_context_and_source_references(api_client, monkeypatch)
     monkeypatch.setattr(
         main_module,
         "_retrieve_results",
-        lambda *_args: [
-            (source_chunk, 0.8, 0.9),
-            (source_chunk, 0.7, 0.8),
-        ],
+        lambda *_args: (
+            [
+                (source_chunk, 0.8, 0.9),
+                (source_chunk, 0.7, 0.8),
+            ],
+            True,
+        ),
     )
     captured = {}
 
-    def fake_chat(_path, payload, **_kwargs):
+    def fake_chat(payload):
         captured["payload"] = payload
-        return {"choices": [{"message": {"content": "Tuesdays and Fridays."}}]}
+        return gemini_body("Tuesdays and Fridays.")
 
-    monkeypatch.setattr(generation, "post_openrouter", fake_chat)
+    monkeypatch.setattr(generation, "_post_gemini", fake_chat)
     response = client.post("/ask", json={"query": "Which days are remote?", "top_k": 3})
 
     assert response.status_code == 200
@@ -217,7 +215,7 @@ def test_ask_deduplicates_context_and_source_references(api_client, monkeypatch)
     assert response.json()["sources"][0]["chunk_id"] == chunk_id
     assert response.json()["sources"][0]["page_number"] is None
     assert response.json()["sources"][0]["text"] == source_chunk.text
-    user_prompt = captured["payload"]["messages"][1]["content"]
+    user_prompt = captured["payload"]["contents"][0]["parts"][0]["text"]
     assert user_prompt.count(source_chunk.text) == 1
 
 
@@ -261,23 +259,15 @@ def test_ask_returns_mixed_known_and_missing_page_citations(api_client, monkeypa
     monkeypatch.setattr(
         main_module,
         "_retrieve_results",
-        lambda *_args: [(chunks[0], 0.9, 0.9), (chunks[1], 0.8, 0.8)],
+        lambda *_args: ([(chunks[0], 0.9, 0.9), (chunks[1], 0.8, 0.8)], True),
     )
     monkeypatch.setattr(
         generation,
-        "post_openrouter",
-        lambda *_args, **_kwargs: {
-            "choices": [
-                {
-                    "message": {
-                        "content": (
-                            "Remote work is allowed Tuesday and Friday. "
-                            "Full-time employees receive 18 days of annual leave."
-                        )
-                    }
-                }
-            ]
-        },
+        "_post_gemini",
+        lambda *_args, **_kwargs: gemini_body(
+            "Remote work is allowed Tuesday and Friday. "
+            "Full-time employees receive 18 days of annual leave."
+        ),
     )
 
     response = client.post("/ask", json={"query": "Summarize the policies."})
@@ -332,19 +322,22 @@ def test_ask_respects_configured_generation_context_limit(api_client, monkeypatc
     monkeypatch.setattr(
         main_module,
         "_retrieve_results",
-        lambda *_args: [(item, 0.9 - index * 0.1, 0.01) for index, item in enumerate(chunks)],
+        lambda *_args: (
+            [(item, 0.9 - index * 0.1, 0.01) for index, item in enumerate(chunks)],
+            True,
+        ),
     )
     captured = {}
 
-    def fake_chat(_path, payload, **_kwargs):
+    def fake_chat(payload):
         captured["payload"] = payload
-        return {"choices": [{"message": {"content": "Tuesdays and Fridays."}}]}
+        return gemini_body("Tuesdays and Fridays.")
 
-    monkeypatch.setattr(generation, "post_openrouter", fake_chat)
+    monkeypatch.setattr(generation, "_post_gemini", fake_chat)
     response = client.post("/ask", json={"query": "Which days are remote?", "top_k": 3})
 
     assert response.status_code == 200
-    user_prompt = captured["payload"]["messages"][1]["content"]
+    user_prompt = captured["payload"]["contents"][0]["parts"][0]["text"]
     assert user_prompt.count("<passage number=") == 1
     assert chunks[0].text in user_prompt
     assert chunks[1].text not in user_prompt
@@ -376,14 +369,14 @@ def test_unmatched_generated_claim_is_replaced_with_not_found_answer(
     monkeypatch.setattr(
         main_module,
         "_retrieve_results",
-        lambda *_args: [(source_chunk, 0.9, 0.8)],
+        lambda *_args: ([(source_chunk, 0.9, 0.8)], True),
     )
     monkeypatch.setattr(
         generation,
-        "post_openrouter",
-        lambda *_args, **_kwargs: {
-            "choices": [{"message": {"content": "Employees receive 25 days of leave."}}]
-        },
+        "_post_gemini",
+        lambda *_args, **_kwargs: gemini_body(
+            "Employees receive 25 days of leave."
+        ),
     )
 
     response = client.post("/ask", json={"query": "How many days?", "top_k": 1})

@@ -664,11 +664,11 @@ def ask_documents(request: SearchRequest, db: Session = Depends(get_db)):
         if error.status_code == 429:
             raise HTTPException(
                 status_code=429,
-                detail="OpenRouter rate limit reached after retries. Please try again later.",
+                detail="Gemini API rate limit reached. Please try again later.",
             ) from error
         raise HTTPException(
             status_code=503,
-            detail="Could not generate an answer. Check OpenRouter configuration and retry.",
+            detail="Could not generate an answer. Check Gemini API configuration and retry.",
         ) from error
 
     source_chunks = select_supporting_chunks(

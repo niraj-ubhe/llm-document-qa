@@ -46,6 +46,9 @@ def test_provider_failure_logs_pipeline_stage_and_model_without_content(
     if service is embeddings:
         monkeypatch.setattr(service, "_embed_batch", fail_request)
         logger_name = "app.services.embeddings"
+    elif service is generation:
+        monkeypatch.setattr(service, "_post_gemini", fail_request)
+        logger_name = "app.services.generation"
     else:
         monkeypatch.setattr(service, "post_openrouter", fail_request)
         logger_name = "app.services.openrouter"
