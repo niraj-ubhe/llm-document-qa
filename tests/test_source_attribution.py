@@ -111,6 +111,59 @@ def test_ask_cites_procurement_threshold_when_answer_repeats_question_amount(
     assert response.json()["sources"][0]["page_number"] == 3
 
 
+def test_ask_cites_procurement_threshold_for_60000_purchase(api_client, monkeypatch):
+    client, sessions, _engine = api_client
+    with sessions() as session:
+        document = Document(
+            filename="procurement-policy.pdf",
+            content_type="application/pdf",
+            status="extracted",
+        )
+        session.add(document)
+        session.flush()
+        source_chunk = DocumentChunk(
+            document_id=document.id,
+            chunk_index=0,
+            text=(
+                "₹25,000–₹75,000 (inclusive): Department manager + Finance."
+            ),
+            embedding=[1.0],
+            page_number=3,
+            document=document,
+        )
+        session.add(source_chunk)
+        session.commit()
+        chunk_id = source_chunk.id
+
+    monkeypatch.setattr(
+        main_module,
+        "_retrieve_results",
+        lambda *_args: ([(source_chunk, 0.9, 0.8)], True),
+    )
+    monkeypatch.setattr(
+        generation,
+        "_post_gemini",
+        lambda *_args, **_kwargs: gemini_body(
+            "A ₹60,000 purchase falls in the ₹25,000–₹75,000 range, so "
+            "department manager and Finance approval are required."
+        ),
+    )
+
+    response = client.post(
+        "/ask",
+        json={
+            "query": "Who must approve a purchase worth ₹60,000?",
+            "top_k": 1,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["answer"] != generation.NOT_FOUND_ANSWER
+    assert "department manager and Finance" in response.json()["answer"]
+    assert [source["chunk_id"] for source in response.json()["sources"]] == [chunk_id]
+    assert response.json()["sources"][0]["page_number"] == 3
+
+
 def test_source_selection_handles_empty_and_missing_information_answers():
     passage = chunk(1, "The engineering planning meeting is Monday at 10:00 AM.")
 

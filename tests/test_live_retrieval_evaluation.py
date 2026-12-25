@@ -82,6 +82,7 @@ def test_answer_dataset_has_fact_slots_and_unanswerable_cases():
 def test_live_answer_evaluation_requires_explicit_fact_slots(monkeypatch):
     from scripts import evaluate_live_answers
 
+    monkeypatch.setattr(evaluate_live_answers, "CLOUDFLARE_ACCOUNT_ID", "configured")
     monkeypatch.setattr(evaluate_live_answers, "OPENROUTER_API_KEY", "configured")
     with pytest.raises(ValueError, match="requires answer fact slots"):
         evaluate_live_answers.evaluate_live_answers(

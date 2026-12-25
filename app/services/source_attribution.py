@@ -87,19 +87,23 @@ def select_supporting_chunks(
         )
         sentence_terms = _terms(answer_terms)
         content_terms = sentence_terms - _STOP_WORDS
-        anchors = {
+        weekday_anchors = {
             term
             for term in sentence_terms
             if term in _WEEKDAYS.values()
         }
-        anchors.update(_numeric_anchors(sentence) - question_numbers)
+        numeric_anchors = _numeric_anchors(sentence) - question_numbers
         if not content_terms:
             continue
 
         matches = []
         for chunk in unique_chunks:
             chunk_terms = _terms(chunk.text)
-            if anchors and not anchors.issubset(chunk_terms):
+            if weekday_anchors and not weekday_anchors.issubset(chunk_terms):
+                continue
+            if numeric_anchors and not numeric_anchors.issubset(
+                _numeric_anchors(chunk.text)
+            ):
                 continue
             overlap = len(content_terms & chunk_terms)
             if overlap:
