@@ -98,6 +98,150 @@ def test_existing_endpoints_and_metadata_api(api_client):
     assert client.get("/documents").json()[0]["filename"] == "notes.pdf"
 
 
+def test_list_documents_includes_upload_date_and_chunk_counts(api_client):
+    client, sessions, _engine = api_client
+    with sessions() as session:
+        first = Document(
+            filename="first.pdf", content_type="application/pdf", status="extracted"
+        )
+        second = Document(
+            filename="second.pdf", content_type="application/pdf", status="extracted"
+        )
+        session.add_all([first, second])
+        session.flush()
+        session.add_all(
+            [
+                DocumentChunk(document_id=first.id, chunk_index=0, text="one"),
+                DocumentChunk(document_id=first.id, chunk_index=1, text="two"),
+            ]
+        )
+        session.commit()
+
+    response = client.get("/documents")
+
+    assert response.status_code == 200
+    documents = {item["filename"]: item for item in response.json()}
+    assert documents["first.pdf"]["chunk_count"] == 2
+    assert documents["second.pdf"]["chunk_count"] == 0
+    assert documents["first.pdf"]["created_at"]
+
+
+def test_delete_document_requires_admin_key_and_removes_only_its_chunks(
+    api_client, monkeypatch
+):
+    client, sessions, _engine = api_client
+    monkeypatch.setattr(main_module, "DOCUMENT_ADMIN_API_KEY", "admin-secret")
+    with sessions() as session:
+        target = Document(
+            filename="delete-me.pdf", content_type="application/pdf", status="extracted"
+        )
+        other = Document(
+            filename="keep-me.pdf", content_type="application/pdf", status="extracted"
+        )
+        session.add_all([target, other])
+        session.flush()
+        target_id = target.id
+        other_id = other.id
+        session.add_all(
+            [
+                DocumentChunk(document_id=target_id, chunk_index=0, text="target chunk"),
+                DocumentChunk(document_id=other_id, chunk_index=0, text="other chunk"),
+            ]
+        )
+        session.commit()
+
+    unauthorized = client.delete(
+        f"/documents/{target_id}", headers={"X-Document-Admin-Key": "wrong"}
+    )
+    assert unauthorized.status_code == 403
+
+    response = client.delete(
+        f"/documents/{target_id}",
+        headers={"X-Document-Admin-Key": "admin-secret"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"id": target_id, "deleted": True}
+    with sessions() as session:
+        assert session.get(Document, target_id) is None
+        assert session.scalar(
+            select(func.count()).select_from(DocumentChunk).where(
+                DocumentChunk.document_id == target_id
+            )
+        ) == 0
+        assert session.get(Document, other_id).filename == "keep-me.pdf"
+        assert session.scalar(
+            select(func.count()).select_from(DocumentChunk).where(
+                DocumentChunk.document_id == other_id
+            )
+        ) == 1
+
+
+def test_delete_nonexistent_document_returns_404(api_client, monkeypatch):
+    client, _sessions, _engine = api_client
+    monkeypatch.setattr(main_module, "DOCUMENT_ADMIN_API_KEY", "admin-secret")
+
+    response = client.delete(
+        "/documents/9999", headers={"X-Document-Admin-Key": "admin-secret"}
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Document not found."}
+
+
+def test_delete_is_disabled_when_admin_key_is_not_configured(api_client, monkeypatch):
+    client, _sessions, _engine = api_client
+    monkeypatch.setattr(main_module, "DOCUMENT_ADMIN_API_KEY", None)
+
+    response = client.delete(
+        "/documents/1", headers={"X-Document-Admin-Key": "any-value"}
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Document deletion is not configured."}
+
+
+def test_document_delete_rolls_back_when_database_delete_fails(api_client, monkeypatch):
+    client, sessions, test_engine = api_client
+    monkeypatch.setattr(main_module, "DOCUMENT_ADMIN_API_KEY", "admin-secret")
+    with sessions() as session:
+        document = Document(
+            filename="keep-after-failure.pdf",
+            content_type="application/pdf",
+            status="extracted",
+        )
+        session.add(document)
+        session.flush()
+        document_id = document.id
+        session.add(
+            DocumentChunk(document_id=document_id, chunk_index=0, text="saved chunk")
+        )
+        session.commit()
+
+    def fail_document_delete(_conn, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith("DELETE FROM DOCUMENTS"):
+            raise SQLAlchemyError("synthetic delete failure")
+
+    event.listen(test_engine, "before_cursor_execute", fail_document_delete)
+    try:
+        response = client.delete(
+            f"/documents/{document_id}",
+            headers={"X-Document-Admin-Key": "admin-secret"},
+        )
+    finally:
+        event.remove(test_engine, "before_cursor_execute", fail_document_delete)
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Could not delete the document."}
+    with sessions() as session:
+        assert session.get(Document, document_id) is not None
+        assert session.scalar(
+            select(func.count()).select_from(DocumentChunk).where(
+                DocumentChunk.document_id == document_id
+            )
+        ) == 1
+
+
 def test_upload_saves_document_and_ordered_chunks(api_client, monkeypatch):
     client, sessions, _ = api_client
     monkeypatch.setattr(main_module, "CHUNK_SIZE", 6)

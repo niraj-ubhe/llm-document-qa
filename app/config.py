@@ -2,6 +2,7 @@ import os
 
 APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
 API_KEY = os.getenv("API_KEY")
+DOCUMENT_ADMIN_API_KEY = os.getenv("DOCUMENT_ADMIN_API_KEY")
 if APP_ENV not in {"development", "test", "production"}:
     raise RuntimeError("APP_ENV must be development, test, or production.")
 

@@ -47,7 +47,9 @@ def _safe_error(status_code: int) -> str:
     if status_code == 400:
         return "The request or PDF could not be accepted. Check the input and try again."
     if status_code == 404:
-        return "The requested service endpoint was not found."
+        return "That document was not found. Refresh the document list and try again."
+    if status_code == 403:
+        return "Administrator authorization is required to delete documents."
     return "The document service could not complete this request. Please try again later."
 
 
@@ -104,7 +106,16 @@ class DocumentQAClient:
             )
         return {"X-API-Key": self.api_key} if protected else {}
 
-    def _request(self, method: str, path: str, *, protected: bool = True, **kwargs: Any) -> Any:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        protected: bool = True,
+        allow_list: bool = False,
+        admin_key: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
         is_upload = method.upper() == "POST" and path.rstrip("/") == "/documents/upload"
         started = perf_counter()
         if is_upload:
@@ -113,10 +124,13 @@ class DocumentQAClient:
                 bool(self.backend_url),
             )
         try:
+            headers = self._headers(protected=protected)
+            if admin_key is not None:
+                headers["X-Document-Admin-Key"] = admin_key
             response = self.session.request(
                 method,
                 self._url(path),
-                headers=self._headers(protected=protected),
+                headers=headers,
                 timeout=self.timeout,
                 **kwargs,
             )
@@ -167,7 +181,7 @@ class DocumentQAClient:
                     round((perf_counter() - started) * 1000),
                 )
             raise APIError("The document service returned an unexpected response.") from error
-        if not isinstance(body, dict):
+        if not isinstance(body, dict) and not (allow_list and isinstance(body, list)):
             if is_upload:
                 logger.warning(
                     "event=pdf_upload_response_received status_code=%s elapsed_ms=%d error_category=invalid_response",
@@ -188,6 +202,24 @@ class DocumentQAClient:
 
     def readiness(self) -> dict[str, Any]:
         return self._request("GET", "/ready", protected=False)
+
+    def list_documents(self) -> list[dict[str, Any]]:
+        body = self._request("GET", "/documents", allow_list=True)
+        if not isinstance(body, list) or any(not isinstance(item, dict) for item in body):
+            raise APIError("The document service returned an unexpected document list.")
+        return body
+
+    def delete_document(self, document_id: int, admin_key: str) -> dict[str, Any]:
+        if not admin_key or not admin_key.strip():
+            raise APIError(
+                "Enter the administrator key to delete a document.",
+                category="configuration",
+            )
+        return self._request(
+            "DELETE",
+            f"/documents/{document_id}",
+            admin_key=admin_key.strip(),
+        )
 
     def upload_pdf(self, filename: str, content: bytes, content_type: str = "application/pdf") -> dict[str, Any]:
         filename_is_pdf = filename.lower().endswith(".pdf")

@@ -12,11 +12,23 @@ def test_production_authentication_and_openapi(api_client, monkeypatch):
     client, _, _ = api_client
     monkeypatch.setattr(main_module, "APP_ENV", "production")
     monkeypatch.setattr(main_module, "API_KEY", "test-secret")
+    monkeypatch.setattr(main_module, "DOCUMENT_ADMIN_API_KEY", "admin-secret")
 
     assert client.get("/health").status_code == 200
     assert client.get("/documents").status_code == 401
     assert client.get("/documents", headers={"X-API-Key": "wrong"}).status_code == 401
     assert client.get("/documents", headers={"X-API-Key": "test-secret"}).status_code == 200
+    assert client.delete("/documents/1").status_code == 401
+    assert client.delete(
+        "/documents/1", headers={"X-API-Key": "test-secret"}
+    ).status_code == 403
+    assert client.delete(
+        "/documents/1",
+        headers={
+            "X-API-Key": "test-secret",
+            "X-Document-Admin-Key": "admin-secret",
+        },
+    ).status_code == 404
     schema = client.get("/openapi.json").json()
     assert schema["components"]["securitySchemes"]["ApiKeyAuth"]["name"] == "X-API-Key"
     assert schema["paths"]["/documents"]["get"]["security"] == [{"ApiKeyAuth": []}]

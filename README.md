@@ -57,7 +57,7 @@ python -m pip install -r streamlit_app/requirements.txt
 Copy-Item .env.example .env
 ```
 
-Set backend values in `.env` using these names: `DATABASE_URL`, `APP_ENV`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `OPENROUTER_API_KEY`, and `GEMINI_API_KEY`. `API_KEY` is required in production. Optional settings: `CHUNK_SIZE`, `CHUNK_OVERLAP`, `OPENROUTER_RERANK_MODEL`, `GENERATION_MODEL`, `OPENROUTER_TIMEOUT_SECONDS`, `GENERATION_TIMEOUT_SECONDS`, `SEARCH_CANDIDATE_LIMIT`, `MAX_RERANK_DOCUMENT_CHARS`, and `GENERATION_CONTEXT_CHUNK_LIMIT`.
+Set backend values in `.env` using these names: `DATABASE_URL`, `APP_ENV`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `OPENROUTER_API_KEY`, and `GEMINI_API_KEY`. `API_KEY` is required in production. Configure a different, long random `DOCUMENT_ADMIN_API_KEY` on Render for document deletion; do not place it in source control or Streamlit secrets. The Streamlit delete confirmation prompts an administrator for this key. Optional settings: `CHUNK_SIZE`, `CHUNK_OVERLAP`, `OPENROUTER_RERANK_MODEL`, `GENERATION_MODEL`, `OPENROUTER_TIMEOUT_SECONDS`, `GENERATION_TIMEOUT_SECONDS`, `SEARCH_CANDIDATE_LIMIT`, `MAX_RERANK_DOCUMENT_CHARS`, and `GENERATION_CONTEXT_CHUNK_LIMIT`.
 
 Do not commit `.env` or `.streamlit/secrets.toml`. Streamlit reads `BACKEND_API_URL` and `BACKEND_API_KEY` from secrets or environment variables. On Streamlit Community Cloud, set them under **Settings → Secrets**.
 
@@ -81,7 +81,7 @@ In another terminal, run the UI:
 python -m streamlit run streamlit_app/app.py
 ```
 
-Use `http://127.0.0.1:8000/docs` to explore and try `POST /documents/upload`, `POST /search`, and `POST /ask`. `/health` and `/ready` report liveness and database readiness. Protected production endpoints require `X-API-Key`. Run tests with `python -m pytest`.
+Use `http://127.0.0.1:8000/docs` to explore `POST /documents/upload`, `GET /documents`, `DELETE /documents/{document_id}`, `POST /search`, and `POST /ask`. The document list includes upload dates and chunk counts; deletion removes one document and its chunks in a database transaction. In production, deletion additionally requires `X-Document-Admin-Key` matching `DOCUMENT_ADMIN_API_KEY`. `/health` and `/ready` report liveness and database readiness. Protected production endpoints require `X-API-Key`. Run tests with `python -m pytest`.
 
 ## Evaluation
 

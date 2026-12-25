@@ -19,6 +19,15 @@ class DocumentResponse(BaseModel):
     created_at: datetime
 
 
+class DocumentListResponse(DocumentResponse):
+    chunk_count: int = Field(ge=0)
+
+
+class DocumentDeleteResponse(BaseModel):
+    id: int
+    deleted: bool
+
+
 class DocumentUploadResponse(BaseModel):
     id: int
     filename: str

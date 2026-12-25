@@ -105,7 +105,9 @@ elif not config.has_api_key:
 
 st.info("This portfolio demo uses a shared document library. Please upload only documents you are comfortable sharing with other demo visitors.", icon="🔒")
 
-upload_tab, ask_tab, search_tab = st.tabs(["📄  Upload PDF", "💬  Ask a question", "🔎  Search passages"])
+upload_tab, documents_tab, ask_tab, search_tab = st.tabs(
+    ["📄  Upload PDF", "📚  Uploaded documents", "💬  Ask a question", "🔎  Search passages"]
+)
 
 with upload_tab:
     st.subheader("Add a document")
@@ -133,6 +135,70 @@ with upload_tab:
                     st.json(result)
     if upload is not None and len(upload.getvalue()) > 10 * 1024 * 1024:
         st.warning("This file exceeds the 10 MiB limit and cannot be uploaded.")
+
+
+with documents_tab:
+    st.subheader("Uploaded documents")
+    st.write("Review the shared document library and remove a document when it is no longer needed.")
+    deleted_name = st.session_state.pop("document_delete_success", None)
+    if deleted_name:
+        st.success(f"{deleted_name} was deleted.")
+    if st.session_state.pop("clear_document_admin_key", False):
+        st.session_state.pop("document_admin_key", None)
+
+    try:
+        documents = client.list_documents()
+    except APIError as error:
+        st.error(error.message)
+    else:
+        if not documents:
+            st.info("No documents have been uploaded yet.")
+        else:
+            for document in documents:
+                document_id = document.get("id")
+                filename = document.get("filename") or "Uploaded PDF"
+                created_at = document.get("created_at")
+                chunk_count = document.get("chunk_count")
+                with st.container(border=True):
+                    details, action = st.columns([5, 1])
+                    with details:
+                        st.markdown(f"**{filename}**")
+                        metadata = []
+                        if created_at:
+                            metadata.append(f"Uploaded {created_at}")
+                        if isinstance(chunk_count, int):
+                            metadata.append(f"{chunk_count} chunks")
+                        st.caption(" · ".join(metadata) if metadata else "Document metadata unavailable")
+
+                    pending_id = st.session_state.get("pending_document_delete_id")
+                    if pending_id == document_id:
+                        st.warning(f"Delete **{filename}** and all of its chunks?")
+                        admin_key = st.text_input(
+                            "Administrator deletion key",
+                            type="password",
+                            key="document_admin_key",
+                            help="The backend checks this key; it is not stored in the app source.",
+                        )
+                        confirm, cancel = st.columns(2)
+                        if confirm.button(
+                            "Confirm delete", key=f"confirm_delete_{document_id}", type="primary"
+                        ):
+                            try:
+                                client.delete_document(document_id, admin_key)
+                            except APIError as error:
+                                st.error(error.message)
+                            else:
+                                st.session_state.pop("pending_document_delete_id", None)
+                                st.session_state["clear_document_admin_key"] = True
+                                st.session_state["document_delete_success"] = filename
+                                st.rerun()
+                        if cancel.button("Cancel", key=f"cancel_delete_{document_id}"):
+                            st.session_state.pop("pending_document_delete_id", None)
+                            st.session_state["clear_document_admin_key"] = True
+                            st.rerun()
+                    elif action.button("Delete", key=f"delete_document_{document_id}"):
+                        st.session_state["pending_document_delete_id"] = document_id
+                        st.rerun()
 
 
 def _render_sources(sources: Any) -> None:

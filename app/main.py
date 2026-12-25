@@ -6,7 +6,7 @@ from secrets import compare_digest
 from threading import Lock
 from time import monotonic
 import traceback
-from fastapi import Depends, FastAPI, File, HTTPException, Path, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy import inspect as sqlalchemy_inspect
 from sqlalchemy import text
@@ -18,6 +18,7 @@ from app.database import Base, SessionLocal, engine
 from app.config import (
     API_KEY,
     APP_ENV,
+    DOCUMENT_ADMIN_API_KEY,
     CHUNK_OVERLAP,
     CHUNK_SIZE,
     GENERATION_CONTEXT_CHUNK_LIMIT,
@@ -29,6 +30,8 @@ from app.models import Document, DocumentChunk
 from app.schemas import (
     DocumentChunkResponse,
     DocumentCreate,
+    DocumentDeleteResponse,
+    DocumentListResponse,
     DocumentReprocessResponse,
     DocumentResponse,
     DocumentUploadResponse,
@@ -301,14 +304,65 @@ def create_document(
     return document
 
 
-@app.get("/documents", response_model=list[DocumentResponse])
+@app.get("/documents", response_model=list[DocumentListResponse])
 def list_documents(db: Session = Depends(get_db)):
     try:
-        return db.scalars(select(Document).order_by(Document.id)).all()
+        documents = db.scalars(
+            select(Document).order_by(Document.created_at.desc(), Document.id.desc())
+        ).all()
+        chunk_counts = dict(
+            db.execute(
+                select(DocumentChunk.document_id, func.count(DocumentChunk.id))
+                .group_by(DocumentChunk.document_id)
+            ).all()
+        )
+        return [
+            DocumentListResponse(
+                id=document.id,
+                filename=document.filename,
+                content_type=document.content_type,
+                status=document.status,
+                created_at=document.created_at,
+                chunk_count=chunk_counts.get(document.id, 0),
+            )
+            for document in documents
+        ]
     except SQLAlchemyError as error:
         raise HTTPException(
             status_code=503, detail="Could not retrieve document metadata."
         ) from error
+
+
+@app.delete("/documents/{document_id}", response_model=DocumentDeleteResponse)
+def delete_document(
+    document_id: int = Path(ge=1),
+    admin_key: str | None = Header(default=None, alias="X-Document-Admin-Key"),
+    db: Session = Depends(get_db),
+):
+    if not DOCUMENT_ADMIN_API_KEY:
+        raise HTTPException(
+            status_code=503, detail="Document deletion is not configured."
+        )
+    if not admin_key or not compare_digest(admin_key, DOCUMENT_ADMIN_API_KEY):
+        raise HTTPException(
+            status_code=403, detail="Administrator authorization is required."
+        )
+
+    try:
+        document = db.get(Document, document_id)
+        if document is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        db.delete(document)
+        db.commit()
+    except HTTPException:
+        raise
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=503, detail="Could not delete the document."
+        ) from error
+
+    return DocumentDeleteResponse(id=document_id, deleted=True)
 
 
 @app.post("/documents/upload", response_model=DocumentUploadResponse, status_code=201)

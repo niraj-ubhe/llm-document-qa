@@ -8,7 +8,7 @@ class FakeResponse:
     def __init__(self, status_code=200, body=None):
         self.status_code = status_code
         self.ok = 200 <= status_code < 400
-        self.body = body or {}
+        self.body = {} if body is None else body
 
     def json(self):
         return self.body
@@ -42,6 +42,42 @@ def test_search_uses_the_backend_search_contract():
     assert result == {"results": [], "reranked": False}
     assert args[:2] == ("POST", "https://api.example/search")
     assert kwargs["json"] == {"query": "leave policy", "top_k": 4}
+
+
+def test_list_documents_uses_protected_documents_endpoint():
+    documents = [{"id": 7, "filename": "guide.pdf", "chunk_count": 4}]
+    session = FakeSession(FakeResponse(body=documents))
+    result = DocumentQAClient("https://api.example", "key", session=session).list_documents()
+
+    args, kwargs = session.calls[0]
+    assert result == documents
+    assert args[:2] == ("GET", "https://api.example/documents")
+    assert kwargs["headers"] == {"X-API-Key": "key"}
+
+
+def test_delete_document_uses_protected_endpoint_and_maps_missing_id():
+    session = FakeSession(FakeResponse(body={"id": 7, "deleted": True}))
+    client = DocumentQAClient("https://api.example", "key", session=session)
+    assert client.delete_document(7, "admin-secret") == {"id": 7, "deleted": True}
+    assert session.calls[0][0][:2] == ("DELETE", "https://api.example/documents/7")
+    assert session.calls[0][1]["headers"] == {
+        "X-API-Key": "key",
+        "X-Document-Admin-Key": "admin-secret",
+    }
+
+    missing = FakeSession(FakeResponse(status_code=404, body={"detail": "not found"}))
+    with pytest.raises(APIError, match="document was not found"):
+        DocumentQAClient("https://api.example", "key", session=missing).delete_document(
+            99, "admin-secret"
+        )
+
+
+def test_delete_document_requires_admin_key_before_request():
+    session = FakeSession()
+    client = DocumentQAClient("https://api.example", "key", session=session)
+    with pytest.raises(APIError, match="administrator key"):
+        client.delete_document(7, " ")
+    assert session.calls == []
 
 
 def test_health_is_public_but_protected_requests_require_key():
